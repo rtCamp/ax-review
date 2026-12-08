@@ -1,0 +1,215 @@
+# ax-review (Local Repo Audit)
+
+Run a full AI-powered a11y audit on an entire local repository without any GitHub involvement.
+
+## Usage
+
+### Install
+
+```bash
+# Install locally in your project (recommended; add -D to save as devDependency)
+npm install git+https://github.com/rtCamp/ax-review.git
+
+# Or install globally to make `ax-review` available across all projects
+npm install -g git+https://github.com/rtCamp/ax-review.git
+```
+
+*(Pin a specific CLI release tag by appending `#cli-v1.0.0` to the Git URL, or run once without installing using `npx --yes git+https://github.com/rtCamp/ax-review.git`.)*
+
+### Run
+
+```bash
+# Audit the current directory
+npx ax-review --provider litellm --api-key $LITELLM_API_KEY
+
+# Target specific directories, exclude others, and write both Markdown & JSON reports
+npx ax-review \
+  --include src/ \
+  --exclude tests/ vendor/ \
+  --format both \
+  --output reports/ \
+  --provider litellm \
+  --api-key $LITELLM_API_KEY
+
+# Show all options
+npx ax-review --help
+```
+
+*(If installed globally with `npm install -g`, run `ax-review` directly instead of `npx ax-review`.)*
+
+## CLI options
+
+| Flag | Env var | Default | Description |
+|------|---------|---------|-------------|
+| `--config <file>` | `AX_CONFIG_FILE` | `ax-review.json` / `.ax-review.json` if present | JSON config file path |
+| `--repo <path>` | `AX_REPO_PATH` | `cwd` | Root of repository to audit |
+| `--include <glob> ...` | `AX_INCLUDE_PATHS` | _(all web files)_ | Glob patterns or directory prefixes (`src/`) to include (repeatable) |
+| `--exclude <glob> ...` | `AX_EXCLUDE_PATHS` | _(none)_ | Glob patterns or directory prefixes (`tests/`) to exclude (repeatable) |
+| `--provider <name>` | `AX_LLM_PROVIDER` | `gemini` | `gemini` \| `ollama` \| `openrouter` \| `litellm` |
+| `--api-key <key>` | `AX_API_KEY` | — | Also checks `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `OLLAMA_API_KEY`, `LITELLM_API_KEY` |
+| `--model <name>` | `AX_MODEL` | provider default | Model override |
+| `--ollama-url <url>` | `AX_OLLAMA_URL` | `https://ollama.com` | Ollama base URL |
+| `--batch-size <n>` | `AX_BATCH_SIZE` | `20` | Files per LLM batch |
+| `--max-files <n>` | `AX_MAX_FILES` | `0` (unlimited) | Cap on files analyzed |
+| `--wcag-levels <A,AA,AAA>` | `AX_WCAG_LEVELS` | `A,AA,AAA` | Filter by WCAG level |
+| `--format <md\|json\|both>` | `AX_REPORT_FORMAT` | `md` | Report format (`md`, `json`, or `both`) |
+| `--output <file\|dir>` | `AX_OUTPUT_FILE` | `a11y-report.md` (`.json` for `--format json`) | Report file or directory path |
+| `--skip-secret-scan` | `AX_SKIP_SECRET_SCAN` | `false` | Skip Gitleaks |
+| `--verbose` | `AX_VERBOSE` | `false` | Detailed progress |
+
+## Config file (`ax-review.json`)
+
+Instead of passing all flags on every run, create an `ax-review.json` (or `.ax-review.json`) in your project root. It is picked up automatically, or pass `--config path/to/config.json`:
+
+```json
+{
+  "repo": ".",
+  "include": ["src/**/*.tsx", "src/**/*.html"],
+  "exclude": ["src/**/*.test.tsx", "src/generated/**"],
+  "provider": "litellm",
+  "model": "openrouter/google/gemini-3.7-flash",
+  "wcagLevels": ["A", "AA"],
+  "batchSize": 20,
+  "maxFiles": 0,
+  "format": "md",
+  "output": "a11y-report.md",
+  "skipSecretScan": false,
+  "verbose": false
+}
+```
+
+Precedence: **CLI flags > Environment variables > Config file > Defaults**.
+
+## Setting `AX_API_KEY`
+
+`AX_API_KEY` is a standard OS/shell environment variable (keep it out of committed config files):
+
+- **Current terminal session:**
+  ```bash
+  export AX_API_KEY="your-key-here"
+  npx ax-review
+  ```
+- **Persistent across sessions (`~/.zshrc` on macOS or `~/.bashrc` on Linux):**
+  ```bash
+  echo 'export AX_API_KEY="your-key-here"' >> ~/.zshrc
+  source ~/.zshrc
+  ```
+- **Single command only (not saved to shell history/env):**
+  ```bash
+  AX_API_KEY="your-key-here" npx ax-review
+  ```
+- **CI/CD pipelines:** Store it as an encrypted CI secret (e.g. GitHub Actions Secrets) and expose it as `env: AX_API_KEY: ${{ secrets.AX_API_KEY }}`.
+
+*(Provider-specific env vars `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `OLLAMA_API_KEY`, and `LITELLM_API_KEY` are also recognized automatically based on `--provider`.)*
+
+## Report format
+
+The output Markdown file (`--format md` or `both`) contains:
+
+1. **Run Summary** — repo path, provider, files discovered/analyzed/skipped, batch stats, duration
+2. **Results** — total issues, severity breakdown table, WCAG level breakdown
+3. **Issues** — grouped by severity, then by file; each issue is a collapsible `<details>` block showing title, WCAG ref, severity, confidence, description, impact, and an exact code fix
+4. **Processing Warnings** — if any batches failed, lists them with error messages and affected files
+
+With `--format json` (or `both`), the JSON output includes run metadata, file/batch counts, LLM token `usage`, `summary`, `issues`, and `failedBatches`.
+
+## Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | No violations found |
+| `1` | Fatal error (config, LLM init failed, etc.) |
+| `2` | Violations found (useful for CI `if` conditions) |
+
+## Key differences from the PR diff audit
+
+| Aspect | PR diff audit | Local repo audit |
+|--------|--------------|-----------------|
+| Trigger | GitHub Actions event | Local CLI |
+| Input | Git diff patches | Full file content |
+| Scope | Changed lines only | Entire codebase |
+| LLM prompt | "Regression focus" | "Full audit" |
+| Output | GitHub PR comments / Check Runs | Markdown / JSON file |
+| File selection | PR-changed files | FS walk + include/exclude globs |
+| Secret scan | ✅ Gitleaks | ✅ Gitleaks (optional) |
+
+---
+
+## Local Development
+
+### Files in `src/local/`
+
+| File | Role |
+|------|------|
+| [`index.ts`](./index.ts) | Entry point — CLI arg parsing, orchestration, stdout summary |
+| [`config.ts`](./config.ts) | Config from CLI args, env vars, and JSON config file (replaces `inputs.ts`) |
+| [`file-collector.ts`](./file-collector.ts) | Walks the repo FS, applies include/exclude filters, reads files |
+| [`prompt.ts`](./prompt.ts) | Whole-file audit system prompt + user prompt builder |
+| [`orchestrator.ts`](./orchestrator.ts) | Pipeline: secret scan -> batch -> LLM |
+| [`reporter.ts`](./reporter.ts) | Writes the Markdown and/or JSON report files |
+| [`core-shim.ts`](./core-shim.ts) | Patches `@actions/core` -> plain `console.*` for local execution & bundling |
+
+### Architecture
+
+```
+npx tsx src/local/index.ts
+         │
+         ├─ 1. parseLocalConfig()          - CLI args / env vars / config file
+         ├─ 2. collectFiles()              - walk FS, filter, read content
+         │        ├─ include/exclude globs & directory prefixes
+         │        ├─ SKIP_PATTERNS blocklist  (reused)
+         │        └─ filterFilesForAnalysis() (reused)
+         │
+         ├─ 3. createLLMClient()           - reused from llm/index.ts
+         │
+         ├─ 4. runLocalAudit()
+         │        ├─ redactSecrets()       - reused (Gitleaks)
+         │        ├─ createBatches()       - reused from utils/batching.ts
+         │        └─ llm.analyze() x N     - reused LLMClient interface
+         │
+         └─ 5. writeReport()               - Markdown / JSON file output
+```
+
+### Running from source (dev repo)
+
+```bash
+# Install dependencies
+npm install
+
+# Run directly against the current directory
+npm run audit -- --provider litellm --api-key $LITELLM_API_KEY
+
+# Run against a specific repo with include/exclude filters
+npm run audit -- \
+  --repo /path/to/repo \
+  --include "src/**/*.tsx" "src/**/*.html" \
+  --exclude "src/**/*.test.tsx" "src/generated/**" \
+  --provider litellm \
+  --api-key $LITELLM_API_KEY \
+  --output reports/a11y-$(date +%Y%m%d).md
+
+# Help (via npm script or tsx directly)
+npm run audit:help
+npx tsx src/local/index.ts --help
+```
+
+### Building & testing locally
+
+Whenever you make changes under `src/local/` (or shared modules it imports), typecheck and rebuild the CLI bundle (`dist/cli.js`):
+
+```bash
+# 1. Typecheck
+npm run typecheck
+
+# 2. Bundle standalone CLI into dist/cli.js
+npm run build:cli
+
+# 3. Test the built bundle directly
+node dist/cli.js --help
+node dist/cli.js --repo tests/ --provider litellm --api-key $LITELLM_API_KEY
+
+# (Optional) Link globally while developing to test `ax-review` in other local directories
+npm link
+```
+
+Commit `dist/cli.js` alongside your changes so consumers installing from Git receive the updated CLI binary.

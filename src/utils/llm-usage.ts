@@ -9,7 +9,7 @@
 
 import * as core from '@actions/core';
 
-interface LLMUsage {
+export interface LLMUsage {
   provider: string;
   model: string;
   promptTokens: number;
@@ -39,6 +39,16 @@ export function recordLLMUsage(
   usage.model = model;
   usage.promptTokens += promptTokens;
   usage.completionTokens += completionTokens;
+}
+
+/**
+ * Get aggregate token usage for the current run.
+ */
+export function getLLMUsage(): LLMUsage & { totalTokens: number } {
+  return {
+    ...usage,
+    totalTokens: usage.promptTokens + usage.completionTokens,
+  };
 }
 
 /**

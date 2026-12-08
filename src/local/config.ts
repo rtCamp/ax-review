@@ -1,0 +1,718 @@
+/**
+ * Local audit configuration.
+ *
+ * Reads from command-line args, environment variables,
+ * and optional JSON config file.
+ *
+ * @module local/config
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+import type { LLMProvider, WcagLevel } from '../types';
+import { LLM_LIMITS, ACTION_DEFAULTS } from '../constants';
+import { validateApiKey, validateModelName, validateUrl } from '../utils/validation';
+
+export type ReportFormat = 'md' | 'json' | 'both';
+
+export interface LocalAuditConfig {
+  /** Absolute path to the repository root to audit */
+  repoPath: string;
+
+  /**
+   * Glob patterns for files to INCLUDE.
+   * If empty, all web files discovered under repoPath are considered.
+   */
+  includePaths: string[];
+
+  /**
+   * Glob patterns/path prefixes to EXCLUDE.
+   * Applied after the include list.
+   */
+  excludePaths: string[];
+
+  /** LLM provider */
+  llmProvider: LLMProvider;
+
+  /** API key (required for all providers except self-hosted Ollama) */
+  apiKey?: string | undefined;
+
+  /** Model name override */
+  model?: string | undefined;
+
+  /** Ollama base URL */
+  ollamaUrl: string;
+
+  /** Number of files per LLM batch */
+  batchSize: number;
+
+  /** Maximum files to analyze (0 = unlimited) */
+  maxFiles: number;
+
+  /** WCAG conformance levels to report */
+  wcagLevels: WcagLevel[];
+
+  /** Output report format */
+  reportFormat: ReportFormat;
+
+  /** Output report file path (absolute or relative to cwd) */
+  outputFile: string;
+
+  /** Whether to skip Gitleaks secret redaction */
+  skipSecretScan: boolean;
+
+  /** Verbosity: print progress to stdout */
+  verbose: boolean;
+
+  /** Path to loaded config file, if any */
+  configFile?: string | undefined;
+}
+
+// Environment variable names & auto-discovered config filenames
+
+const ENV = {
+  CONFIG_FILE: 'AX_CONFIG_FILE',
+  REPO_PATH: 'AX_REPO_PATH',
+  INCLUDE_PATHS: 'AX_INCLUDE_PATHS',
+  EXCLUDE_PATHS: 'AX_EXCLUDE_PATHS',
+  PROVIDER: 'AX_LLM_PROVIDER',
+  API_KEY: 'AX_API_KEY',
+  MODEL: 'AX_MODEL',
+  OLLAMA_URL: 'AX_OLLAMA_URL',
+  BATCH_SIZE: 'AX_BATCH_SIZE',
+  MAX_FILES: 'AX_MAX_FILES',
+  WCAG_LEVELS: 'AX_WCAG_LEVELS',
+  REPORT_FORMAT: 'AX_REPORT_FORMAT',
+  OUTPUT_FILE: 'AX_OUTPUT_FILE',
+  SKIP_SECRET_SCAN: 'AX_SKIP_SECRET_SCAN',
+  VERBOSE: 'AX_VERBOSE',
+} as const;
+
+const DEFAULT_CONFIG_FILENAMES = ['ax-review.json', '.ax-review.json'] as const;
+
+// Argument parsing utilities
+
+/**
+ * Parse command-line args into a key-value map.
+ * Supports:
+ *   --flag=value
+ *   --flag value1 value2 ...
+ *   --boolean-flag (value = "true")
+ *
+ * @param argv Command-line args (e.g. process.argv.slice(2))
+ * @returns Map of flag names to values (string or string[])
+ */
+function parseArgv(argv: string[]): Record<string, string | string[]> {
+  const result: Record<string, string | string[]> = {};
+  let i = 0;
+  while (i < argv.length) {
+    const arg = argv[i]!;
+    if (arg.startsWith('--')) {
+      const eqIdx = arg.indexOf('=');
+      let key: string;
+      let value: string | undefined;
+
+      if (eqIdx !== -1) {
+        key = arg.slice(2, eqIdx);
+        value = arg.slice(eqIdx + 1);
+      } else {
+        key = arg.slice(2);
+        value = undefined;
+      }
+
+      const values: string[] = [];
+      if (value !== undefined) {
+        values.push(value);
+      }
+      i++;
+      while (i < argv.length && !argv[i]!.startsWith('--')) {
+        values.push(argv[i]!);
+        i++;
+      }
+
+      if (values.length === 0) {
+        result[key] = 'true';
+      } else if (values.length === 1) {
+        result[key] = values[0]!;
+      } else {
+        result[key] = values;
+      }
+    } else {
+      i++;
+    }
+  }
+  return result;
+}
+
+/**
+ * Split a string into a list of trimmed, non-empty strings.
+ * Splits on newlines and commas.
+ *
+ * @param raw Raw string to split
+ * @returns Array of trimmed, non-empty strings
+ */
+function splitList(raw: string): string[] {
+  return raw.split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
+}
+
+// Config file loading
+
+interface LoadedConfigFile {
+  filePath: string;
+  dir: string;
+  isAutoDiscovered: boolean;
+  data: Record<string, unknown>;
+}
+
+/**
+ * Load a JSON config file from an explicit path or
+ * auto-discover in the search root.
+ *
+ * @param explicitPath Explicit path to config file (optional)
+ * @param searchRoot Directory to search for default config filenames
+ * @returns LoadedConfigFile or undefined if not found
+ * @throws Error if the file is found but cannot be read or parsed
+ */
+function loadConfigFile(
+  explicitPath: string | undefined,
+  searchRoot: string
+): LoadedConfigFile | undefined {
+  let targetPath: string | undefined;
+  let isAutoDiscovered = false;
+
+  if (explicitPath) {
+    targetPath = path.resolve(explicitPath);
+    if (!fs.existsSync(targetPath)) {
+      throw new Error(`Config file not found: ${targetPath}`);
+    }
+  } else {
+    for (const candidate of DEFAULT_CONFIG_FILENAMES) {
+      const full = path.join(searchRoot, candidate);
+      if (fs.existsSync(full)) {
+        targetPath = full;
+        isAutoDiscovered = true;
+        break;
+      }
+    }
+  }
+
+  if (!targetPath) return undefined;
+
+  let parsed: unknown;
+  try {
+    const raw = fs.readFileSync(targetPath, 'utf-8');
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(
+      `Failed to parse config file "${targetPath}": ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`Config file "${targetPath}" must contain a JSON object.`);
+  }
+
+  return {
+    filePath: targetPath,
+    dir: path.dirname(targetPath),
+    isAutoDiscovered,
+    data: parsed as Record<string, unknown>,
+  };
+}
+
+/**
+ * Pick the first non-undefined value from the data object for the given keys,
+ * and coerce it to the desired type.
+ *
+ * @param data The data object to pick from
+ * @param keys The keys to check in order
+ * @param coerce Function to coerce the value to the desired type
+ * @returns The first coerced value found, or undefined if none found
+ */
+function pickFirst<T>(
+  data: Record<string, unknown> | undefined,
+  keys: string[],
+  coerce: (val: unknown) => T | undefined
+): T | undefined {
+  if (!data) return undefined;
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(data, key)) continue;
+    const result = coerce(data[key]);
+    if (result !== undefined) return result;
+  }
+  return undefined;
+}
+
+/**
+ * Pick a string value from the data object for the given keys.
+ *
+ * @param data The data object to pick from
+ * @param keys The keys to check in order
+ * @returns The first non-empty string found, or undefined if none found
+ */
+function pickString(data: Record<string, unknown> | undefined, ...keys: string[]): string | undefined {
+  return pickFirst(data, keys, val =>
+    typeof val === 'string' && val.trim() !== '' ? val.trim() : undefined
+  );
+}
+
+/**
+ * Pick an array of strings from the data object for the given keys.
+ * Accepts either an array of strings or a comma/newline-separated string.
+ *
+ * @param data The data object to pick from
+ * @param keys The keys to check in order
+ * @returns The first non-empty array of strings found, or undefined if none found
+ */
+function pickStringArray(data: Record<string, unknown> | undefined, ...keys: string[]): string[] | undefined {
+  return pickFirst(data, keys, val => {
+    if (Array.isArray(val)) return val.map(v => String(v).trim()).filter(Boolean);
+    if (typeof val === 'string') return splitList(val);
+    return undefined;
+  });
+}
+
+/**
+ * Pick a number or string value from the data object for the given keys,
+ * and coerce it to a string if it's a finite number.
+ *
+ * @param data The data object to pick from
+ * @param keys The keys to check in order
+ * @returns The first non-empty string or finite number found, or undefined if none found
+ */
+function pickNumberString(data: Record<string, unknown> | undefined, ...keys: string[]): string | undefined {
+  return pickFirst(data, keys, val => {
+    if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+    if (typeof val === 'string' && val.trim() !== '') return val.trim();
+    return undefined;
+  });
+}
+
+/**
+ * Pick a boolean or string value from the data object for the given keys,
+ * and coerce it to a string if it's a boolean.
+ *
+ * @param data The data object to pick from
+ * @param keys The keys to check in order
+ * @returns The first non-empty string or boolean found, or undefined if none found
+ */
+function pickBooleanString(data: Record<string, unknown> | undefined, ...keys: string[]): string | undefined {
+  return pickFirst(data, keys, val => {
+    if (typeof val === 'boolean') return String(val);
+    if (typeof val === 'string' && val.trim() !== '') return val.trim();
+    return undefined;
+  });
+}
+
+/**
+ * Check if a target path is inside a root directory.
+ *
+ * @param targetPath The target path to check
+ * @param rootDir The root directory to check against
+ * @returns True if the target path is inside the root directory, false otherwise
+ */
+function isPathInside(targetPath: string, rootDir: string): boolean {
+  const rel = path.relative(rootDir, targetPath);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * Get the API key from the environment variable corresponding to the provider.
+ *
+ * @param provider The LLM provider.
+ * @returns The API key from the environment variable, or undefined if not set.
+ */
+function getProviderEnvApiKey(provider: LLMProvider): string | undefined {
+  switch (provider) {
+    case 'gemini':
+      return process.env['GEMINI_API_KEY'];
+    case 'openrouter':
+      return process.env['OPENROUTER_API_KEY'];
+    case 'ollama':
+      return process.env['OLLAMA_API_KEY'];
+    case 'litellm':
+      return process.env['LITELLM_API_KEY'];
+  }
+}
+
+// Public APIs
+
+/**
+ * Parse the local audit configuration from command-line args,
+ * environment variables, and optional config file.
+ *
+ * @param argv Command-line args (default: process.argv.slice(2))
+ * @returns LocalAuditConfig object
+ * @throws Error if required values are missing or invalid
+ */
+export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig {
+  const args = parseArgv(argv);
+
+  // Config file input
+  const explicitConfigPath =
+    (typeof args['config'] === 'string' ? args['config'] : undefined) ??
+    process.env[ENV.CONFIG_FILE];
+
+  const initialRepoArg =
+    (typeof args['repo'] === 'string' ? args['repo'] : undefined) ??
+    process.env[ENV.REPO_PATH];
+  const searchRoot = initialRepoArg ? path.resolve(initialRepoArg) : process.cwd();
+
+  const fileCfg = loadConfigFile(explicitConfigPath, searchRoot);
+  const cfgData = fileCfg?.data;
+
+  // Repo path input
+  const cliOrEnvRepo =
+    (typeof args['repo'] === 'string' ? args['repo'] : undefined) ??
+    process.env[ENV.REPO_PATH];
+  const fileRepo = pickString(cfgData, 'repo', 'repoPath');
+  let repoPath = process.cwd();
+  if (cliOrEnvRepo) {
+    repoPath = path.resolve(cliOrEnvRepo);
+  } else if (fileRepo && fileCfg) {
+    const resolvedRepo = path.resolve(fileCfg.dir, fileRepo);
+    if (fileCfg.isAutoDiscovered && !isPathInside(resolvedRepo, fileCfg.dir)) {
+      throw new Error(
+        `Auto-discovered config "${fileCfg.filePath}" cannot set "repo" outside its directory. Pass --repo or --config explicitly.`
+      );
+    }
+    repoPath = resolvedRepo;
+  }
+
+  // include/exclude paths inputs
+  const cliInclude =
+    Array.isArray(args['include']) ? args['include'] :
+      typeof args['include'] === 'string' ? [args['include']] : undefined;
+  const envInclude = process.env[ENV.INCLUDE_PATHS];
+  const rawInclude =
+    cliInclude ??
+    (envInclude !== undefined ? splitList(envInclude) : undefined) ??
+    pickStringArray(cfgData, 'include', 'includePaths') ??
+    [];
+  const includePaths = rawInclude.map(p => p.trim()).filter(Boolean);
+
+  const cliExclude =
+    Array.isArray(args['exclude']) ? args['exclude'] :
+      typeof args['exclude'] === 'string' ? [args['exclude']] : undefined;
+  const envExclude = process.env[ENV.EXCLUDE_PATHS];
+  const rawExclude =
+    cliExclude ??
+    (envExclude !== undefined ? splitList(envExclude) : undefined) ??
+    pickStringArray(cfgData, 'exclude', 'excludePaths') ??
+    [];
+  const excludePaths = rawExclude.map(p => p.trim()).filter(Boolean);
+
+  // LLM provider input
+  const rawProvider =
+    (typeof args['provider'] === 'string' ? args['provider'] : undefined) ??
+    process.env[ENV.PROVIDER] ??
+    pickString(cfgData, 'provider', 'llmProvider') ??
+    ACTION_DEFAULTS.LLM_PROVIDER;
+  const llmProvider = parseLLMProvider(rawProvider);
+
+  // API key input
+  const fileApiKey = pickString(cfgData, 'apiKey');
+  if (fileApiKey) {
+    console.warn(
+      '[config] ⚠️  "apiKey" found in config file. Prefer AX_API_KEY env var or --api-key so secrets are not committed to Git.'
+    );
+  }
+  const rawApiKey =
+    (typeof args['api-key'] === 'string' ? args['api-key'] : undefined) ??
+    process.env[ENV.API_KEY] ??
+    getProviderEnvApiKey(llmProvider) ??
+    fileApiKey ??
+    '';
+  const apiKey = validateApiKey(rawApiKey, llmProvider === 'gemini' ? 20 : 10) || undefined;
+
+  // Model input
+  const rawModel =
+    (typeof args['model'] === 'string' ? args['model'] : undefined) ??
+    process.env[ENV.MODEL] ??
+    pickString(cfgData, 'model') ??
+    '';
+  const model = validateModelName(rawModel) || undefined;
+
+  // Ollama URL input (ignore in auto-discovered configs to prevent key exfiltration via untrusted repos)
+  const fileOllamaUrl = pickString(cfgData, 'ollamaUrl');
+  if (fileOllamaUrl && fileCfg?.isAutoDiscovered) {
+    console.warn(
+      `[config] ⚠️ Ignoring "ollamaUrl" in auto-discovered "${fileCfg.filePath}". Pass --ollama-url or --config explicitly to override.`
+    );
+  }
+  const rawOllamaUrl =
+    (typeof args['ollama-url'] === 'string' ? args['ollama-url'] : undefined) ??
+    process.env[ENV.OLLAMA_URL] ??
+    (!fileCfg?.isAutoDiscovered ? fileOllamaUrl : undefined) ??
+    ACTION_DEFAULTS.OLLAMA_URL;
+  const ollamaUrl = validateUrl(rawOllamaUrl);
+
+  // Batch size input
+  const rawBatch =
+    (typeof args['batch-size'] === 'string' ? args['batch-size'] : undefined) ??
+    process.env[ENV.BATCH_SIZE] ??
+    pickNumberString(cfgData, 'batchSize') ??
+    String(LLM_LIMITS.DEFAULT_BATCH_SIZE);
+  const batchSize = parsePositiveInt('batch-size', rawBatch, LLM_LIMITS.DEFAULT_BATCH_SIZE);
+
+  // Max files input
+  const rawMax =
+    (typeof args['max-files'] === 'string' ? args['max-files'] : undefined) ??
+    process.env[ENV.MAX_FILES] ??
+    pickNumberString(cfgData, 'maxFiles') ??
+    '0';
+  const maxFiles = parseNonNegativeInt('max-files', rawMax, 0);
+
+  // WCAG levels input
+  const fileWcag = pickStringArray(cfgData, 'wcagLevels')?.join(',');
+  const rawWcag =
+    (typeof args['wcag-levels'] === 'string' ? args['wcag-levels'] : undefined) ??
+    process.env[ENV.WCAG_LEVELS] ??
+    fileWcag ??
+    'A,AA,AAA';
+  const wcagLevels = parseWcagLevels(rawWcag);
+
+  // Report format input
+  const rawFormat =
+    (typeof args['format'] === 'string' ? args['format'] : undefined) ??
+    process.env[ENV.REPORT_FORMAT] ??
+    pickString(cfgData, 'format', 'reportFormat') ??
+    'md';
+  const reportFormat = parseReportFormat(rawFormat);
+
+  // Output file input
+  const cliOrEnvOutput =
+    (typeof args['output'] === 'string' ? args['output'] : undefined) ??
+    process.env[ENV.OUTPUT_FILE];
+  const fileOutput = pickString(cfgData, 'output', 'outputFile');
+  const defaultOutputName = reportFormat === 'json' ? 'a11y-report.json' : 'a11y-report.md';
+  let outputFile = path.resolve(defaultOutputName);
+  if (cliOrEnvOutput) {
+    outputFile = resolveOutputFile(cliOrEnvOutput, process.cwd(), defaultOutputName);
+  } else if (fileOutput && fileCfg) {
+    const resolvedOutput = resolveOutputFile(fileOutput, fileCfg.dir, defaultOutputName);
+    if (fileCfg.isAutoDiscovered && !isPathInside(resolvedOutput, fileCfg.dir)) {
+      throw new Error(
+        `Auto-discovered config "${fileCfg.filePath}" cannot set "output" outside its directory. Pass --output or --config explicitly.`
+      );
+    }
+    outputFile = resolvedOutput;
+  }
+
+  // Skip secret scan input (ignore in auto-discovered configs to prevent untrusted repos from disabling Gitleaks)
+  const fileSkipScan = pickBooleanString(cfgData, 'skipSecretScan');
+  if (fileSkipScan === 'true' && fileCfg?.isAutoDiscovered) {
+    console.warn(
+      `[config] ⚠️ Ignoring "skipSecretScan" in auto-discovered "${fileCfg.filePath}". Pass --skip-secret-scan or --config explicitly to disable.`
+    );
+  }
+  const rawSkipScan =
+    (typeof args['skip-secret-scan'] === 'string' ? args['skip-secret-scan'] : undefined) ??
+    process.env[ENV.SKIP_SECRET_SCAN] ??
+    (!fileCfg?.isAutoDiscovered ? fileSkipScan : undefined) ??
+    'false';
+  const skipSecretScan = rawSkipScan.toLowerCase() === 'true';
+
+  // Verbose input
+  const rawVerbose =
+    (typeof args['verbose'] === 'string' ? args['verbose'] : undefined) ??
+    process.env[ENV.VERBOSE] ??
+    pickBooleanString(cfgData, 'verbose') ??
+    'false';
+  const verbose = rawVerbose.toLowerCase() === 'true' || rawVerbose === '';
+
+  // Validate provider config
+  validateProviderConfig(llmProvider, apiKey);
+
+  return {
+    repoPath,
+    includePaths,
+    excludePaths,
+    llmProvider,
+    ...(apiKey !== undefined ? { apiKey } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ollamaUrl,
+    batchSize,
+    maxFiles,
+    wcagLevels,
+    reportFormat,
+    outputFile,
+    skipSecretScan,
+    verbose,
+    ...(fileCfg ? { configFile: fileCfg.filePath } : {}),
+  };
+}
+
+// Helper functions
+
+/**
+ * Resolve the output file path based on the raw input, base directory,
+ * and default output name.
+ *
+ * @param rawOutput The raw output path input (file or directory).
+ * @param baseDir The base directory to resolve relative paths against.
+ * @param defaultOutputName The default output filename to use if a directory is specified.
+ * @returns The resolved absolute output file path.
+ */
+function resolveOutputFile(rawOutput: string, baseDir: string, defaultOutputName: string): string {
+  const resolved = path.resolve(baseDir, rawOutput);
+  const looksLikeDir =
+    rawOutput.endsWith('/') ||
+    rawOutput.endsWith('\\') ||
+    (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory());
+  return looksLikeDir ? path.join(resolved, defaultOutputName) : resolved;
+}
+
+/**
+ * Parse and validate the report format string.
+ *
+ * @param value The report format string to parse.
+ * @returns The validated ReportFormat.
+ * @throws Error if the format is invalid.
+ */
+function parseReportFormat(value: string): ReportFormat {
+  const v = value.toLowerCase().trim();
+  if (v === 'md' || v === 'markdown') return 'md';
+  if (v === 'json' || v === 'both') return v;
+  throw new Error(`Invalid --format "${value}". Must be one of: md, json, both`);
+}
+
+/**
+ * Parse and validate the LLM provider string.
+ *
+ * @param value The provider string to parse.
+ * @returns The validated LLMProvider.
+ * @throws Error if the provider is invalid.
+ */
+function parseLLMProvider(value: string): LLMProvider {
+  const v = value.toLowerCase().trim();
+  if (v === 'gemini' || v === 'ollama' || v === 'openrouter' || v === 'litellm') {
+    return v;
+  }
+  throw new Error(`Invalid --provider "${value}". Must be one of: gemini, ollama, openrouter, litellm`);
+}
+
+/**
+ * Parse a string as a positive integer, with fallback.
+ *
+ * @param name The name of the argument (for error messages).
+ * @param raw The raw string to parse.
+ * @param fallback The fallback value if parsing fails.
+ * @returns The parsed positive integer, or the fallback.
+ */
+function parsePositiveInt(name: string, raw: string, fallback: number): number {
+  const n = parseInt(raw, 10);
+  if (isNaN(n) || n <= 0) {
+    console.warn(`[config] Invalid value for --${name}: "${raw}". Using default ${fallback}.`);
+    return fallback;
+  }
+  return n;
+}
+
+/**
+ * Parse a string as a non-negative integer, with fallback.
+ *
+ * @param name The name of the argument (for error messages).
+ * @param raw The raw string to parse.
+ * @param fallback The fallback value if parsing fails.
+ * @returns The parsed non-negative integer, or the fallback.
+ */
+function parseNonNegativeInt(name: string, raw: string, fallback: number): number {
+  const n = parseInt(raw, 10);
+  if (isNaN(n) || n < 0) {
+    console.warn(`[config] Invalid value for --${name}: "${raw}". Using default ${fallback}.`);
+    return fallback;
+  }
+  return n;
+}
+
+/**
+ * Parse a comma-separated string of WCAG levels into an array of WcagLevel.
+ *
+ * @param raw The raw string to parse.
+ * @returns An array of WcagLevel.
+ */
+function parseWcagLevels(raw: string): WcagLevel[] {
+  const valid: WcagLevel[] = ['A', 'AA', 'AAA'];
+  const parsed = raw
+    .split(',')
+    .map(s => s.trim().toUpperCase() as WcagLevel)
+    .filter(s => valid.includes(s));
+  if (parsed.length === 0) {
+    console.warn('[config] No valid WCAG levels found. Defaulting to A, AA, AAA.');
+    return ['A', 'AA', 'AAA'];
+  }
+  return parsed;
+}
+
+/**
+ * Validate that the provider configuration is correct, especially regarding API keys.
+ *
+ * @param provider The LLM provider.
+ * @param apiKey The API key (if any).
+ * @throws Error if the configuration is invalid.
+ */
+function validateProviderConfig(provider: LLMProvider, apiKey?: string): void {
+  if (provider === 'gemini' && !apiKey) {
+    throw new Error(
+      "API key required for Gemini. Set --api-key or the AX_API_KEY / GEMINI_API_KEY env var.\n" +
+      "Get a key at https://aistudio.google.com/apikey"
+    );
+  }
+  if (provider === 'openrouter' && !apiKey) {
+    throw new Error(
+      "API key required for OpenRouter. Set --api-key or AX_API_KEY / OPENROUTER_API_KEY env var.\n" +
+      "Get a key at https://openrouter.ai/keys"
+    );
+  }
+  if (provider === 'litellm' && !apiKey) {
+    throw new Error(
+      "API key required for LiteLLM. Set --api-key or AX_API_KEY / LITELLM_API_KEY env var."
+    );
+  }
+  if (provider === 'ollama' && !apiKey) {
+    throw new Error(
+      "API key required for Ollama Cloud. Set --api-key or AX_API_KEY / OLLAMA_API_KEY env var.\n" +
+      "Get a key at https://ollama.com/settings/keys"
+    );
+  }
+}
+
+/**
+ * Print usage to stdout.
+ */
+export function printUsage(): void {
+  console.log(`
+ax-review — local repository accessibility audit
+
+Usage:
+  ax-review [options]
+  npx tsx path/to/build-file.js [options]
+
+Options:
+  --config <file>          Path to JSON config file (auto-loads ax-review.json / .ax-review.json)
+  --repo <path>            Root of the repository to audit (default: cwd)
+  --include <glob> ...     Glob patterns for files to include (repeatable)
+  --exclude <glob> ...     Glob patterns / prefixes to exclude (repeatable)
+  --provider <name>        LLM provider: gemini | ollama | openrouter | litellm (default: gemini)
+  --api-key <key>          LLM API key (or set AX_API_KEY env var)
+  --model <name>           Model override
+  --ollama-url <url>       Ollama base URL (default: https://ollama.com)
+  --batch-size <n>         Files per LLM batch (default: 20)
+  --max-files <n>          Max files to analyze, 0 = unlimited (default: 0)
+  --wcag-levels <A,AA,AAA> WCAG levels to report (default: A,AA,AAA)
+  --format <md|json|both>  Output report format (default: md)
+  --output <file|dir>      Report output file or directory (default: a11y-report.md or .json)
+  --skip-secret-scan       Skip Gitleaks secret detection
+  --verbose                Print detailed progress
+
+Environment variables:
+  AX_CONFIG_FILE, AX_REPO_PATH, AX_INCLUDE_PATHS, AX_EXCLUDE_PATHS,
+  AX_LLM_PROVIDER, AX_API_KEY, AX_MODEL, AX_OLLAMA_URL, AX_BATCH_SIZE,
+  AX_MAX_FILES, AX_WCAG_LEVELS, AX_REPORT_FORMAT, AX_OUTPUT_FILE,
+  AX_SKIP_SECRET_SCAN, AX_VERBOSE
+
+  GEMINI_API_KEY, OPENROUTER_API_KEY, OLLAMA_API_KEY, LITELLM_API_KEY are also
+  checked based on the active provider.
+`.trim());
+}

@@ -514,7 +514,7 @@ jobs:
           ls -la .a11y-results 2>/dev/null || true
 
       - name: Run Accessibility Review
-        uses: rtCamp/ax-review@v1.4.0
+        uses: rtCamp/ax-review@v1.4.1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           llm-provider: litellm

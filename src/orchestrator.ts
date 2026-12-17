@@ -256,7 +256,7 @@ export async function analyzeFiles(context: AnalysisContext): Promise<AnalysisRe
     externalFindings
   );
 
-  // For stats purspose.
+  // For stats purpose.
   logLLMUsage();
 
   // Step 6: Verify completeness (local computation, no API call)

@@ -1,12 +1,11 @@
 {
   "name": "ax-review",
-  "version": "1.0.0",
+  "version": "1.4.1",
   "description": "GitHub Action for automated WCAG 2.2 accessibility review of PR diffs using LLMs",
   "main": "dist/index.js",
   "scripts": {
     "build": "npx esbuild src/index.ts --bundle --outfile=dist/index.js --platform=node --minify",
     "dev": "npx tsx src/index.ts",
-    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
     "typecheck": "npx tsc --noEmit"
   },
   "keywords": [
@@ -17,7 +16,7 @@
     "pull-request",
     "code-review"
   ],
-  "author": "",
+  "author": "rtCamp",
   "license": "MIT",
   "dependencies": {
     "@actions/core": "^3.0.0",

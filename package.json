@@ -3,9 +3,15 @@
   "version": "1.0.0",
   "description": "GitHub Action for automated WCAG 2.2 accessibility review of PR diffs using LLMs",
   "main": "dist/index.js",
+  "bin": {
+    "ax-review": "./dist/cli.js"
+  },
   "scripts": {
     "build": "npx esbuild src/index.ts --bundle --outfile=dist/index.js --platform=node --minify",
+    "build:cli": "npx esbuild src/local/index.ts --bundle --outfile=dist/cli.js --platform=node --minify --banner:js='#!/usr/bin/env node' --alias:@actions/core=./src/local/core-shim.ts",
     "dev": "npx tsx src/index.ts",
+    "audit": "npx tsx src/local/index.ts",
+    "audit:help": "npx tsx src/local/index.ts --help",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
     "typecheck": "npx tsc --noEmit"
   },

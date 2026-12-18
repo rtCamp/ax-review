@@ -56,14 +56,14 @@ export class OllamaClient {
   private ollama: Ollama;
   private model: string;
 
-  constructor(config: { apiKey: string; model?: string; baseUrl?: string }) {
+  constructor(config: { apiKey?: string; model?: string; baseUrl?: string }) {
     this.model = config.model ?? DEFAULT_MODEL;
 
     this.ollama = new Ollama({
       host: (config.baseUrl ?? OLLAMA_CLOUD_URL).replace(/\/$/, ''),
-      headers: {
-        Authorization: `Bearer ${config.apiKey}`,
-      },
+      ...(config.apiKey
+        ? { headers: { Authorization: `Bearer ${config.apiKey}` } }
+        : {}),
     });
   }
 

@@ -382,7 +382,7 @@ function escapePromptContent(content: string): string {
  * Sanitize a filename to prevent injection attacks.
  * Only allows safe characters.
  */
-function sanitizeFilename(filename: string): string {
+export function sanitizeFilename(filename: string): string {
   // Remove any path traversal attempts
   let sanitized = filename.replace(/\.\./g, '');
   // Remove control characters

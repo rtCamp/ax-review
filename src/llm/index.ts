@@ -94,7 +94,8 @@ export function buildLLMConfig(
       };
     }
     case 'ollama': {
-      if (!apiKey) {
+      const normalizedOllamaUrl = ollamaUrl.replace(/\/+$/, '').toLowerCase();
+      if (!apiKey && normalizedOllamaUrl === 'https://ollama.com') {
         throw new LLMError(
           'Ollama Cloud requires an API key. Get your key from https://ollama.com/settings/keys',
           undefined,
@@ -104,7 +105,7 @@ export function buildLLMConfig(
       return {
         baseUrl: ollamaUrl,
         model: model ?? getDefaultModel(provider),
-        apiKey,
+        ...(apiKey ? { apiKey } : {}),
       };
     }
     case 'openrouter': {

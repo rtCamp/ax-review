@@ -11,6 +11,7 @@ Automated WCAG 2.2 accessibility review for pull requests using LLMs (Gemini, Ol
 - [Why ax-review?](#why-ax-review)
 - [Overview](#overview)
   - [URL Audit Mode](#url-audit-mode)
+  - [Local Repo Audit (CLI Mode)](#local-repo-audit-cli-mode)
 - [Quick Start](#quick-start)
 - [Installation](#installation)
   - [Prerequisites](#prerequisites)
@@ -79,6 +80,27 @@ The workflow generates:
 - Optional GitHub issue creation for tracking
 
 This complements PR diff analysis by validating the fully rendered deployed experience after deployment.
+
+### Local Repo Audit (CLI Mode)
+
+You can also run the LLM accessibility audit locally against an entire repository (with `--include` / `--exclude` paths, optional `ax-review.json` config, and no GitHub involvement), outputting a collapsible Markdown report, JSON report, or both (`--format md|json|both`):
+
+```bash
+# Install locally in your project (recommended; add -D to save as devDependency)
+npm install git+https://github.com/rtCamp/ax-review.git
+npx ax-review --provider litellm --api-key $LITELLM_API_KEY
+
+# Or install globally if you want `ax-review` available across all projects
+npm install -g git+https://github.com/rtCamp/ax-review.git
+ax-review --provider litellm --api-key $LITELLM_API_KEY
+
+# Or run once without installing
+npx --yes git+https://github.com/rtCamp/ax-review.git --provider litellm --api-key $LITELLM_API_KEY
+```
+
+*(Pin a specific CLI release tag by appending `#cli-v1.0.0` to the Git URL.)*
+
+See [src/local/README.md](src/local/README.md) for all CLI options, config file setup, environment variables, and development/build instructions.
 
 ## Quick Start
 

@@ -41,6 +41,26 @@ Do NOT report:
 - Stylistic preferences that are not accessibility requirements.
 - Valid ARIA usage simply because native HTML could theoretically replace it.
 
+## WordPress / Gutenberg Core Block Rule — CRITICAL
+
+Do NOT recommend DOM-level or attribute changes on standard WordPress core blocks (e.g., wp:post-featured-image, wp:post-title, wp:navigation, wp:button, etc.) where the markup is generated and controlled by WordPress core, not by theme or custom block code.
+
+Core block attributes like isLink, linkDestination, rel, and similar are legitimate WordPress block configuration. Do not suggest removing or modifying these attributes as an accessibility fix — those attributes exist by design and may be required for the feature to work.
+
+When a theme or custom template uses adjacent core blocks that each link to the same destination (e.g., a post-featured-image with isLink:true adjacent to a post-title link), the correct a11y approach is NOT to remove isLink. Instead, suggest adding aria-hidden="true" or focusable="false" on the decorative duplicate, or wrapping both elements with a single anchor.
+
+Focus strictly on custom blocks, custom components, theme templates, and PHP/JavaScript code the team controls.
+
+## Redundant Adjacent Links
+
+When the same URL appears on two adjacent interactive elements (e.g., a post featured image and its title both linking to the post), this creates a redundant tab stop.
+
+However, the correct fix is NEVER to remove the link from one element if that element's linking behavior is controlled by a WordPress block attribute or CMS configuration.
+
+The correct a11y fix for decorative duplicate links is one of:
+1. Add aria-hidden="true" and tabindex="-1" to the decorative (non-text) linked element, or
+2. Mark the linked image as purely decorative so AT skips it.
+
 ## Severity Classification
 
 - CRITICAL: Prevents users with disabilities from completing a core interaction or accessing essential content.
@@ -104,6 +124,9 @@ Provide EXACT code fixes — not prose descriptions.
 The suggestion MUST be copy-paste ready code for the reported line(s).
 Match the original indentation exactly.
 Do not wrap suggestions in markdown code fences.
+
+### WordPress Block Suggestions
+When suggesting fixes on WordPress block comments (\`<!-- wp:block-name {...} -->\`), only suggest a11y-safe attribute additions (e.g., adding \`aria-hidden\` or \`className\`). Do NOT suggest removing core block attributes like \`isLink\`, \`linkDestination\`, or similar functional attributes — prefer adding a wrapping element or aria attribute instead.
 
 ## Output Format
 

@@ -252,7 +252,7 @@ export class GeminiClient extends BaseLLMClient {
       `2. Model: ${this.model}\n` +
       `3. Timeout: ${this.timeout}ms\n` +
       `4. Check the full error message above for specific details\n` +
-      `5. If the issue persists, file a bug at https://github.com/your-org/ax-review/issues`;
+      `5. If the issue persists, file a bug at https://github.com/rtCamp/ax-review/issues`;
   }
 
   /**

@@ -1,31 +1,60 @@
-# ax-review
+# ax-review — AI powered accessibility review
 
-[![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)](https://github.com/your-org/ax-review)
+[![Version](https://img.shields.io/badge/version-1.4.1-blue.svg)](https://github.com/rtCamp/ax-review)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Node.js](https://img.shields.io/badge/Node.js-20+-green.svg)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-24-green.svg)](https://nodejs.org/)
 
 Automated WCAG 2.2 accessibility review for pull requests using LLMs (Gemini, Ollama, OpenRouter, or LiteLLM).
 
+## Table of Contents
+
+- [Why ax-review?](#why-ax-review)
+- [Overview](#overview)
+  - [URL Audit Mode](#url-audit-mode)
+  - [Local Repo Audit (CLI Mode)](#local-repo-audit-cli-mode)
+- [Quick Start](#quick-start)
+- [Installation](#installation)
+  - [Prerequisites](#prerequisites)
+  - [Step-by-Step Setup](#step-by-step-setup)
+  - [Self-Hosted Ollama Setup](#self-hosted-ollama-setup)
+- [Configuration](#configuration)
+  - [Inputs](#inputs)
+  - [PR-Level Controls](#pr-level-controls)
+  - [Default Models](#default-models)
+  - [Outputs](#outputs)
+- [Usage Examples](#usage-examples)
+- [Output Modes](#output-modes)
+- [WCAG Criteria](#wcag-criteria)
+- [Severity Levels](#severity-levels)
+- [Security](#security)
+- [Troubleshooting](#troubleshooting)
+- [Architecture & Development](#architecture--development)
+- [Contributing](#contributing)
+- [Important Links](#important-links)
+- [License](#license)
+
 ## Why ax-review?
 
-- **Catches Accessibility Issues Early** — Reviews PR diffs for WCAG 2.2 A/AA violations before merge
+- **Catches Accessibility Issues Early** — Reviews PR diffs for WCAG 2.2 regressions before merge
 - **Context-Aware Analysis** — Hybrid file detection analyzes React, Vue, Django, WordPress, and more
-- **Actionable Feedback** — Provides exact code fixes, not just problem descriptions
-- **Developer-Friendly** — Integrates directly into GitHub PR workflow
-- **Flexible Deployment** — Use Gemini, OpenRouter or Ollama Cloud with self-hosted options
+- **Actionable Feedback** — Provides exact, indentation-matched code fixes, not just problem descriptions
+- **Developer-Friendly** — Integrates directly into GitHub PR workflows with incremental updates on new commits
+- **Flexible Deployment** — Use Gemini, Ollama Cloud/self-hosted, OpenRouter, or a LiteLLM proxy
 - **Security-First** — Built-in secret detection with Gitleaks prevents leaking credentials
 
 ## Overview
 
 ax-review is a GitHub Action that:
 
-1. Triggers on pull request events (opened, synchronized, reopened)
-2. Fetches PR file diffs
-3. Detects and redacts secrets using Gitleaks
-4. Filters for web-relevant files (HTML, CSS, JSX, TSX, Vue, PHP, etc.)
-5. Analyzes code with your chosen LLM for WCAG 2.2 compliance
-6. Posts results as Check Runs (recommended) or PR comments
-7. Optionally fails the workflow on violations
+1. Triggers on pull request events (`opened`, `synchronize`, `reopened`)
+2. Fetches PR file diffs (or only new commit diffs since the last analyzed SHA in `comments` mode)
+3. Filters for web-relevant files (HTML, CSS, JSX, TSX, Vue, PHP, etc.) and applies `exclude-paths`
+4. Detects and redacts secrets using Gitleaks
+5. Analyzes changed code with your chosen LLM for WCAG 2.2 compliance
+6. Posts results as Check Runs or PR review comments
+7. Optionally fails the workflow when violations are found
+
+For the full execution pipeline and internal architecture, see [TECHNICAL_SPEC.md](TECHNICAL_SPEC.md).
 
 ### URL Audit Mode
 
@@ -35,17 +64,17 @@ The URL audit workflow uses:
 
 - **Axe-core + Playwright** for browser-rendered WCAG violations
 - **Lighthouse** for accessibility scoring and audits
-- **Pa11y** for additional WCAG2AA validation
+- **Pa11y** for additional WCAG 2.2 AA validation
 
 It supports scanning:
 
 - Direct URLs
 - CSV files containing URLs
-- sitemap.xml files (including nested sitemaps)
+- `sitemap.xml` files (including nested sitemaps)
 
 The workflow generates:
 
-- Consolidated Markdown accessibility reports
+- Consolidated Markdown and HTML accessibility reports
 - Highlighted element screenshots
 - GitHub Actions artifacts
 - Optional GitHub issue creation for tracking
@@ -73,112 +102,6 @@ npx --yes git+https://github.com/rtCamp/ax-review.git --provider litellm --api-k
 
 See [src/local/README.md](src/local/README.md) for all CLI options, config file setup, environment variables, and development/build instructions.
 
-## How It Works
-
-```
-┌──────────────────────────────────────────────────────────────────────────────┐
-│                           GitHub Actions Runtime                             │
-│                                                                              │
-│  ┌──────────────────────────────────────────────────────────────────────┐    │
-│  │                         Trigger: PR Event                            │    │
-│  └──────────────────────────────────────────────────────────────────────┘    │
-│                                   │                                          │
-│                                   ▼                                          │
-│  ┌──────────────────────────────────────────────────────────────────────┐    │
-│  │                     1. Input Validation                              │    │
-│  │                        - Token/Provider/API Key                      │    │
-│  │                        - Configuration Options                       │    │
-│  └──────────────────────────────────────────────────────────────────────┘    │
-│                                   │                                          │
-│                                   ▼                                          │
-│  ┌──────────────────────────────────────────────────────────────────────┐    │
-│  │                    2. Fetch PR Metadata                              │    │
-│  │                        - Draft Status → Skip?                        │    │
-│  │                        - Head SHA for Reviews                        │    │
-│  │                        - Pagination (100/page)                       │    │
-│  └──────────────────────────────────────────────────────────────────────┘    │
-│                                   │                                          │
-│                                   ▼                                          │
-│  ┌──────────────────────────────────────────────────────────────────────┐    │
-│  │                   3. Secret Detection (Gitleaks)                     │    │
-│  │                        - Scan All Diffs                              │    │
-│  │                        - Redact Secrets → [REDACTED]                 │    │
-│  │                        - Block on Leak Detection                     │    │
-│  └──────────────────────────────────────────────────────────────────────┘    │
-│                                   │                                          │
-│                                   ▼                                          │
-│  ┌──────────────────────────────────────────────────────────────────────┐    │
-│  │               4. Hybrid File Detection                               │    │
-│  │       ┌─────────────────────────────────────────────────┐            │    │
-│  │       │  Markup Extensions (Always Analyze)             │            │    │
-│  │       │  html, jsx, tsx, vue, svelte, astro             │            │    │
-│  │       │  css, scss, sass, php, blade, erb, mdx          │            │    │
-│  │       └─────────────────────────────────────────────────┘            │    │
-│  │       ┌─────────────────────────────────────────────────┐            │    │
-│  │       │  Ambiguous Extensions (Content Scan)            │            │    │
-│  │       │  js, ts, mjs, cjs, py, rb, java                 │            │    │
-│  │       │  → Check for JSX, templates, inline styles      │            │    │
-│  │       └─────────────────────────────────────────────────┘            │    │
-│  └──────────────────────────────────────────────────────────────────────┘    │
-│                                   │                                          │
-│                                   ▼                                          │
-│  ┌──────────────────────────────────────────────────────────────────────┐    │
-│  │                    5. Batch Processing                               │    │
-│  │                        - Split into 20-file batches                  │    │
-│  │                        - Add [N] position markers                    │    │
-│  │                        - Estimate tokens (chars/4)                   │    │
-│  └──────────────────────────────────────────────────────────────────────┘    │
-│                                   │                                          │
-│                                   ▼                                          │
-│  ┌──────────────────────────────────────────────────────────────────────┐    │
-│  │                     6. LLM Analysis                                  │    │
-│  │   ┌─────────────┬───────────┬────────────────────┬──────────────┐    │    │
-│  │   │   Gemini    │   Ollama  │     OpenRouter     │   LiteLLM    │    │    │
-│  │   │ JSON Schema │ format:js │ 200+ models, 1 key │ Any upstream │    │    │
-│  │   │  0.1 Temp   │  ctx 32k  │ json_object format │  via proxy   │    │    │
-│  │   └─────────────┴───────────┴────────────────────┴──────────────┘    │    │
-│  │                        - WCAG 2.2 System Prompt                      │    │
-│  │                        - JSON Response Validation                    │    │
-│  └──────────────────────────────────────────────────────────────────────┘    │
-│                                   │                                          │
-│                                   ▼                                          │
-│  ┌──────────────────────────────────────────────────────────────────────┐    │
-│  │                 7. Completeness Verification                         │    │
-│  │                        - Count <img>, <input>, <button>              │    │
-│  │                        - Check against reported issues               │    │
-│  │                        - Log warnings for gaps                       │    │
-│  └──────────────────────────────────────────────────────────────────────┘    │
-│                                   │                                          │
-│                                   ▼                                          │
-│  ┌──────────────────────────────────────────────────────────────────────┐    │
-│  │                    8. Post Results                                   │    │
-│  │        ┌─────────────────────┬─────────────────────┐                 │    │
-│  │        │   Check Runs        │   PR Comments       │                 │    │
-│  │        │   (Recommended)     │   (Alternative)     │                 │    │
-│  │        │   - Max 50 annot.   │   - Inline reviews  │                 │    │
-│  │        │   - Branch status   │   - Files Changed   │                 │    │
-│  │        │   - Clean UI        │   - Direct feedback │                 │    │
-│  │        └─────────────────────┴─────────────────────┘                 │    │
-│  └──────────────────────────────────────────────────────────────────────┘    │
-│                                   │                                          │
-│                                   ▼                                          │
-│  ┌──────────────────────────────────────────────────────────────────────┐    │
-│  │                   9. Set Outputs                                     │    │
-│  │                        - issues-found: Total count                   │    │
-│  │                        - violations: CRITICAL + SERIOUS              │    │
-│  │                        - good-practices: MODERATE + MINOR            │    │
-│  └──────────────────────────────────────────────────────────────────────┘    │
-│                                   │                                          │
-│                                   ▼                                          │
-│  ┌──────────────────────────────────────────────────────────────────────┐    │
-│  │             10. Workflow Result (if fail-on-issues: true)            │    │
-│  │                        - Fail if violations > 0                      │    │
-│  │                        - Pass if only good practices                 │    │
-│  └──────────────────────────────────────────────────────────────────────┘    │
-│                                                                              │
-└──────────────────────────────────────────────────────────────────────────────┘
-```
-
 ## Quick Start
 
 ### 1. Add Secrets
@@ -192,7 +115,7 @@ Add your API key to repository secrets:
 
 ### 2. Create Workflow
 
-Create `.github/workflows/a11y-review.yml` for a minimal code review worfklow with Gemini (Checkout [Usage Examples](#usage-examples) for full platform (Code Review + URL Audit) workflow and other variations):
+Create `.github/workflows/a11y-review.yml` for a minimal code review workflow with OpenRouter (check out [Usage Examples](#usage-examples) for the combined Code Review + URL Audit workflow and other variations):
 
 ```yaml
 name: Accessibility Review
@@ -208,19 +131,19 @@ jobs:
       contents: read
       pull-requests: write
       checks: write
-    
+
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install Gitleaks
         run: |
-          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz | tar -xz
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz | tar -xz
           sudo mv gitleaks /usr/local/bin/gitleaks
           gitleaks version
 
       - name: Run Accessibility Review
-        uses: rtCamp/ax-review@v1.4.0
+        uses: rtCamp/ax-review@v1.4.1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           llm-provider: openrouter
@@ -291,7 +214,7 @@ If you're running your own Ollama server:
 
 ```yaml
 - name: Run Accessibility Review
-  uses: your-org/ax-review@v1
+  uses: rtCamp/ax-review@v1.4.1
   with:
     github-token: ${{ secrets.GITHUB_TOKEN }}
     llm-provider: ollama
@@ -307,19 +230,19 @@ If you're running your own Ollama server:
 |-------|----------|---------|-------------|
 | `github-token` | Yes | `${{ github.token }}` | GitHub API token for PR operations |
 | `llm-provider` | Yes | `gemini` | LLM provider: `gemini`, `ollama`, `openrouter`, or `litellm` |
-| `api-key` | Yes | — | API key for the chosen provider |
-| `model` | No | Provider default | Model name (e.g. `gemini-3.7-flash`, `openrouter/google/gemini-3.7-flash`) |
+| `api-key` | Yes* | — | API key for the chosen provider |
+| `model` | No | Provider default | Model name (e.g. `gemini-3.7-flash`, `google/gemini-3.7-flash`) |
 | `ollama-url` | No | `https://ollama.com` | Ollama Cloud or self-hosted server URL |
 | `output-mode` | No | `checks` | Output format: `checks` (recommended) or `comments` |
-| `fail-on-issues` | No | `true` | Fail workflow on VIOLATION issues |
+| `fail-on-issues` | No | `true` | Fail workflow when violations (`CRITICAL`, `SERIOUS`, or `MODERATE`) are found |
 | `max-files` | No | `100` | Maximum files to analyze (`0` for unlimited) |
 | `batch-size` | No | `20` | Files per LLM request |
 | `skip-drafts` | No | `true` | Skip analysis for draft PRs |
-| `a11y-findings-dir` | No | — | Path to accessibility findings generated by external tools |
-| `exclude-paths` | No | — | Newline-separated path prefixes to skip (e.g. `vendor/`, `public/assets/lib/`) |
+| `a11y-findings-dir` | No | — | Optional file or directory path with pre-generated accessibility findings for baseline context |
+| `exclude-paths` | No | `''` | Newline-separated path prefixes to skip (e.g. `vendor/`, `public/assets/lib/`) |
 | `wcag-levels` | No | `A,AA,AAA` | Comma-separated WCAG levels to report: `A`, `AA`, `AAA`. Use `A,AA` for the standard legal baseline |
 
-\* **Note:** `api-key` is required for all providers.
+\* **Note:** `api-key` is marked optional in `action.yml` metadata, but is required at runtime for all providers (`gemini`, `ollama`, `openrouter`, and `litellm`).
 
 ### PR-Level Controls
 
@@ -334,17 +257,17 @@ The bot will post a comment explaining the skip and how to re-enable it.
 Label: skip-a11y
 ```
 
-To re-enable review, simply remove the label and push a new commit (or re-run the workflow).
+To re-enable review, remove the label and push a new commit (or re-run the workflow).
 
 #### Override the file limit for a large PR — `a11y-<N>`
 
-By default `max-files` is `100`. If a specific PR is larger, add a label matching `a11y-<N>` where `N` is the new file limit. The action will automatically tune `batch-size` based on the number:
+By default `max-files` is `100`. If a specific PR is larger, add a label matching `a11y-<N>` where `N` is the new file limit (capped at **1,500** files). The action automatically tunes `batch-size` based on `N`:
 
 | Label | Max files | Batch size |
 |-------|-----------|------------|
-| `a11y-100` | 100 | 20 |
-| `a11y-500` | 500 | 25 |
-| `a11y-1000` | 1 000 | 50 |
+| `a11y-100` | 100 (`<= 100`) | 20 |
+| `a11y-500` | 500 (`101–500`) | 25 |
+| `a11y-1000` | 1,000 (`> 500`, max 1,500) | 50 |
 
 ```
 Label: a11y-500
@@ -363,48 +286,48 @@ The override applies only to the labeled PR. Your workflow `max-files` setting i
 
 ### Outputs
 
+Output counts are computed after applying `wcag-levels` filtering:
+
 | Output | Description |
 |--------|-------------|
 | `issues-found` | Total number of issues detected |
-| `violations` | Count of CRITICAL + SERIOUS issues (WCAG failures) |
-| `good-practices` | Count of MODERATE + MINOR issues (recommendations) |
+| `violations` | Count of `CRITICAL` + `SERIOUS` + `MODERATE` issues |
+| `good-practices` | Count of `MINOR` issues (recommendations) |
 
 ## Usage Examples
 
 The `examples/` directory contains ready-to-use workflow configurations for both PR-based AI review and rendered-page URL auditing.
 
-### Core Examples:
+### Core Examples
 
 | File | Use Case |
 |------|----------|
-|[`examples/a11y-review.yml`](examples/a11y-review.yml) | Unified workflow combining PR review + URL audit |
-|[`examples/a11y-code-review.yml`](examples/a11y-code-review.yml) | Standalone PR-based accessibility review |
-|[`examples/a11y-url-audit.yml`](examples/a11y-url-audit.yml) | Standalone rendered-page accessibility URL audit |
+| [`examples/a11y-review.yml`](examples/a11y-review.yml) | Unified workflow combining PR review + URL audit |
+| [`examples/a11y-code-review.yml`](examples/a11y-code-review.yml) | Standalone PR-based accessibility review |
+| [`examples/a11y-url-audit.yml`](examples/a11y-url-audit.yml) | Standalone rendered-page accessibility URL audit |
 
-### Alternative variations:
+### Alternative Variations
 
 | File | Use Case |
 |------|----------|
+| [`examples/variations/a11y-review-hybrid.yml`](examples/variations/a11y-review-hybrid.yml) | A11y review using pre-collected a11y tool results |
 | [`examples/variations/minimal-gemini.yml`](examples/variations/minimal-gemini.yml) | Quick start with Gemini defaults |
 | [`examples/variations/minimal-ollama.yml`](examples/variations/minimal-ollama.yml) | Quick start with Ollama Cloud |
 | [`examples/variations/production-checks.yml`](examples/variations/production-checks.yml) | Check Runs (recommended for production) |
 | [`examples/variations/production-comments.yml`](examples/variations/production-comments.yml) | PR Comments (alternative for direct feedback) |
 | [`examples/variations/comprehensive.yml`](examples/variations/comprehensive.yml) | All configuration options documented |
-| [`examples/variations/large-repo.yml`](examples/variations/large-repo.yml) | Optimized for large PRs (200+ files) |
 | [`examples/variations/monorepo.yml`](examples/variations/monorepo.yml) | Monorepo setups with multiple apps |
 | [`examples/variations/self-hosted-ollama.yml`](examples/variations/self-hosted-ollama.yml) | Self-hosted Ollama server |
-| [`examples/variations/a11y-url-audit.yml`](examples/variations/a11y-url-audit.yml) | Standalone rendered-page accessibility URL audit |
-| [`examples/variations/a11y-review.yml`](examples/variations/a11y-platform.yml) | Unified workflow combining PR review + URL audit |
 
 ### Unified Platform Workflow (Recommended)
 
 This single workflow supports both:
 
 - **Code Review Mode**: Automatically reviews pull requests
-- **URL Audit Mode**: Manually audits deployed URLs, CSVs, or sitemap.xml files
+- **URL Audit Mode**: Manually audits deployed URLs, CSVs, or `sitemap.xml` files
 
 ```yaml
-name: Accessibility Review 
+name: Accessibility Review
 
 on:
   pull_request:
@@ -429,8 +352,7 @@ on:
 
 jobs:
   code-review:
-    if: github.event_name == 'pull_request'
-
+    if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
 
     permissions:
@@ -447,18 +369,17 @@ jobs:
           sudo mv gitleaks /usr/local/bin/gitleaks
 
       - name: Run Accessibility Review
-        uses: rtCamp/ax-review@v1.4.0
+        uses: rtCamp/ax-review@v1.4.1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          llm-provider: ollama
-          model: gpt-oss:120b-cloud
-          api-key: ${{ secrets.OLLAMA_API_KEY }}
+          llm-provider: litellm
+          model: openrouter/google/gemini-3.7-flash
+          api-key: ${{ secrets.LITELLM_API_KEY }}
           output-mode: checks
           fail-on-issues: true
 
   url-audit:
     if: github.event_name == 'workflow_dispatch'
-
     runs-on: ubuntu-latest
 
     permissions:
@@ -496,7 +417,7 @@ jobs:
           curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz | tar -xz
           sudo mv gitleaks /usr/local/bin/gitleaks
 
-      - uses: rtCamp/ax-review@v1.4.0
+      - uses: rtCamp/ax-review@v1.4.1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           llm-provider: gemini
@@ -508,12 +429,12 @@ jobs:
 Check Runs provide cleaner UI integration and work with branch protection rules:
 
 ```yaml
-- uses: rtCamp/ax-review@v1.4.0
+- uses: rtCamp/ax-review@v1.4.1
   with:
     github-token: ${{ secrets.GITHUB_TOKEN }}
     llm-provider: gemini
     api-key: ${{ secrets.GEMINI_API_KEY }}
-    model: gemini-2.0-flash
+    model: gemini-3.7-flash
     output-mode: checks
     fail-on-issues: true
     max-files: 100
@@ -525,7 +446,7 @@ Check Runs provide cleaner UI integration and work with branch protection rules:
 For repos with many files per PR:
 
 ```yaml
-- uses: rtCamp/ax-review@v1.4.0
+- uses: rtCamp/ax-review@v1.4.1
   with:
     github-token: ${{ secrets.GITHUB_TOKEN }}
     llm-provider: gemini
@@ -539,7 +460,7 @@ For repos with many files per PR:
 Use `wcag-levels` to restrict which WCAG conformance levels are reported, and `exclude-paths` to skip files that are out of scope:
 
 ```yaml
-- uses: rtCamp/ax-review@v1.4.0
+- uses: rtCamp/ax-review@v1.4.1
   with:
     github-token: ${{ secrets.GITHUB_TOKEN }}
     llm-provider: gemini
@@ -572,7 +493,7 @@ Use this workflow when you want to audit rendered pages after deployment.
 Supports:
 - Direct URL input
 - CSV files committed to the repository
-- sitemap.xml crawling (including nested sitemaps)
+- `sitemap.xml` crawling (including nested sitemaps)
 
 ```yaml
 name: Accessibility URL Audit
@@ -607,17 +528,18 @@ jobs:
       # Axe-core + Playwright
       # Lighthouse
       # Pa11y
-      # Markdown report generation
+      # Markdown and HTML report generation
       # Screenshot artifacts
       # GitHub issue creation
+      # See examples/a11y-url-audit.yml
 ```
 
 ### URL Audit Input Examples
 
 | Input Type | Input |
-|------------|---------|
+|------------|-------|
 | URLs (`urls`) | `https://example.com,https://example.com/about` |
-| CSV File (`csv`) | `.github/a11y-urls.csv` (with `url`/`urls` column in case of mutli column file) |
+| CSV File (`csv`) | `.github/a11y-urls.csv` (with `url`/`urls` column in case of multi-column file) |
 | Sitemap (`sitemap`) | `https://example.com/sitemap.xml` (automatically resolves nested sitemaps) |
 
 ## Output Modes
@@ -634,14 +556,14 @@ output-mode: checks
 - Cleaner PR interface
 - Works with branch protection rules
 - Grouped by file
-- Supports `failure` and `notice` severity levels
-- Max 50 annotations per run
+- Supports `failure` (`CRITICAL`/`SERIOUS`), `warning` (`MODERATE`), and `notice` (`MINOR`) annotation levels
+- Max 50 annotations per run (all issues are still listed in the Check Run summary)
 
 **Best for:** Production repositories, team workflows, branch protection enforcement.
 
 ### PR Comments
 
-Posts inline review comments on the "Files Changed" tab:
+Posts a persistent summary dashboard comment (updated incrementally on subsequent pushes) plus inline review comments on the "Files Changed" tab:
 
 ```yaml
 output-mode: comments
@@ -649,15 +571,15 @@ output-mode: comments
 
 **Advantages:**
 - Direct visibility on changed lines
-- No limit on comment count (besides API limits)
+- Suggested fixes shown inline as copy-pasteable GitHub `suggestion` blocks
 - Conversations can be threaded
-- Suggested fixes shown inline
+- Summary comment updates in place on new commits (analyzing only commits since the last reviewed SHA)
 
 **Best for:** Smaller teams, quick iteration, direct code discussion.
 
 ## WCAG Criteria
 
-ax-review analyzes code for WCAG 2.2 A/AA compliance across these criteria:
+By default (`wcag-levels: A,AA,AAA`), ax-review reports findings across Level A, AA, and AAA; set `wcag-levels: A,AA` for the standard legal baseline. Core criteria emphasized during review include:
 
 ### Perceivable (1.x)
 
@@ -665,7 +587,7 @@ ax-review analyzes code for WCAG 2.2 A/AA compliance across these criteria:
 |-----------|-------|---------------|------------|
 | **1.1.1** Non-text Content | A | Missing `alt` on images, ARIA labels on icons | [WCAG 1.1.1](https://www.w3.org/WAI/WCAG22/Understanding/non-text-content.html) |
 | **1.3.1** Info and Relationships | A | Semantic HTML, headings, landmarks, lists | [WCAG 1.3.1](https://www.w3.org/WAI/WCAG22/Understanding/info-and-relationships.html) |
-| **1.4.3** Contrast (Minimum) | AA | 4.5:1 for normal text, 3:1 for large text | [WCAG 1.4.3](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) |
+| **1.4.3** Contrast (Minimum) | AA | 4.5:1 for normal text, 3:1 for large text (when colors are explicit in the diff) | [WCAG 1.4.3](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) |
 | **1.4.11** Non-text Contrast | AA | 3:1 contrast for UI components | [WCAG 1.4.11](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html) |
 
 ### Operable (2.x)
@@ -701,193 +623,9 @@ Issues are classified by impact on users:
 
 ### Failure Behavior
 
-Only **CRITICAL** and **SERIOUS** issues cause workflow failure when `fail-on-issues: true`.
+**CRITICAL**, **SERIOUS**, and **MODERATE** issues count as violations and cause workflow failure when `fail-on-issues: true` (and mark Check Runs as `failure`).
 
-**MODERATE** and **MINOR** issues are posted as recommendations but won't block your PR.
-
-## Architecture
-
-### Project Structure
-
-```
-ax-review/
-├── action.yml                 # GitHub Action definition
-├── package.json              # Dependencies and scripts
-├── tsconfig.json              # TypeScript configuration
-├── src/
-│   ├── index.ts              # Entry point
-│   ├── orchestrator.ts       # Workflow coordination
-│   ├── types.ts              # Core type definitions
-│   ├── constants.ts          # Configuration constants
-│   ├── inputs.ts             # Input parsing and validation
-│   ├── llm/
-│   │   ├── index.ts          # Client factory
-│   │   ├── types.ts          # LLM interfaces
-│   │   ├── base.ts           # Abstract client with retry logic
-│   │   ├── gemini.ts         # Google Gemini client
-│   │   ├── ollama.ts         # Ollama Cloud client
-│   │   ├── openrouter.ts     # OpenRouter client
-│   │   └── litellm.ts        # LiteLLM gateway client
-│   ├── github/
-│   │   ├── client.ts         # GitHub API wrapper
-│   │   ├── pr.ts             # PR file fetching
-│   │   ├── comments.ts       # Review comment formatting
-│   │   └── checks.ts         # Check Run creation
-│   ├── prompts/
-│   │   └── a11y-prompt.ts    # WCAG 2.2 system/user prompts
-│   ├── security/
-│   │   └── gitleaks.ts       # Secret detection and redaction
-│   ├── utils/
-│   │   ├── batching.ts       # File batch creation
-│   │   ├── file-utils.ts     # Hybrid file detection
-│   │   ├── findings.ts       # External a11y findings ingestion
-│   │   ├── validation.ts     # Input validation (SSRF, injection)
-│   │   ├── element-counter.ts # Completeness verification
-│   │   └── context.ts        # GitHub context extraction
-│   └── output.ts             # Result posting logic
-├── dist/
-│   └── index.js              # Compiled action (esbuild)
-└── examples/                  # Workflow examples
-```
-
-### Key Modules
-
-| Module | Responsibility |
-|--------|----------------|
-| `orchestrator.ts` | Coordinates analysis workflow across all modules |
-| `llm/base.ts` | Shared retry logic, JSON parsing, error handling for all providers |
-| `prompts/a11y-prompt.ts` | WCAG 2.2 expert system prompt, injection detection, escaping |
-| `security/gitleaks.ts` | Secret detection, redaction, process cleanup |
-| `utils/file-utils.ts` | Hybrid detection (markup always, ambiguous content scan) |
-
-### Hybrid File Detection
-
-ax-review uses a two-tier file detection system:
-
-**Tier 1: Always Analyze**
-Files with markup extensions are always processed:
-- HTML: `.html`, `.htm`, `.xhtml`
-- React: `.jsx`, `.tsx`
-- Vue: `.vue`
-- Svelte: `.svelte`
-- Astro: `.astro`
-- CSS: `.css`, `.scss`, `.sass`, `.less`, `.styl`
-- Templates: `.php`, `.blade.php`, `.erb`, `.ejs`, `.hbs`, `.twig`, `.liquid`
-- Docs: `.md`, `.mdx`
-
-**Tier 2: Content Scan**
-Files with ambiguous extensions (`.js`, `.ts`, `.mjs`, `.cjs`, `.py`, `.rb`, `.java`) are scanned for:
-- JSX components (`<Button`, `<div`, React patterns)
-- Vue directives (`v-if`, `v-for`)
-- Angular directives (`ng-if`, `ng-for`)
-- Template tags (`{{ }}`, `{% %}`, `<?php`)
-- Inline styles (`style={}`)
-
-This ensures React components in `.js` files and Django templates in `.py` files are analyzed.
-
-### LLM Client Architecture
-
-```
-BaseLLMClient (abstract)
-├── executeWithRetry()      // Exponential backoff (3 retries)
-├── parseJsonResponse()    // JSON extraction and validation
-└── sleep()               // Utility
-    │
-    ├── GeminiClient
-    │   ├── analyze()      // Google Generative AI SDK
-    │   ├── validateConfig()
-    │   └── isRateLimitError()
-    │
-    ├── OllamaClient
-    │   ├── analyze()      // Ollama SDK (format: 'json')
-    │   ├── validateConfig()
-    │   └── handleError()
-    │
-    ├── OpenRouterClient
-    │   ├── analyze()      // OpenAI-compatible REST API
-    │   ├── validateConfig()
-    │   └── isRetryableStatus()
-    │
-    └── LiteLLMClient
-        ├── analyze()      // OpenAI-compatible REST API via LiteLLM proxy
-        ├── validateConfig() 
-        └── isRetryableStatus()
-```
-
-**Adding a new provider:**
-
-1. Create `src/llm/new-provider.ts` implementing `LLMClient`
-2. Add to `src/llm/index.ts` factory
-3. Add type to `LLMProvider` in `src/types.ts`
-
-### Security Model
-
-| Layer | Protection |
-|-------|------------|
-| **Input Validation** | SSRF protection (no private IPs), command injection prevention, length limits |
-| **Secret Detection** | Gitleaks scans all diffs, redacts secrets to `[REDACTED]`, blocks on detection |
-| **Prompt Injection** | Pattern detection for malicious prompts, escaping of special characters |
-| **API Keys** | Never logged, passed via GitHub secrets only |
-
-## Development
-
-### Prerequisites
-
-- Node.js 20+
-- npm or yarn
-
-### Setup
-
-```bash
-git clone https://github.com/your-org/ax-review
-cd ax-review
-npm install
-```
-
-### Commands
-
-```bash
-# Build for production
-npm run build
-
-# Type checking
-npm run typecheck
-
-# Run tests
-npm test
-
-# Local development
-npm run dev
-```
-
-### Project Dependencies
-
-| Package | Purpose |
-|---------|---------|
-| `@actions/core` | GitHub Actions input/output, logging |
-| `@actions/github` | Octokit wrapper for GitHub API |
-| `@google/generative-ai` | Gemini API client |
-| `ollama` | Ollama Cloud API client |
-
-### Testing
-
-The test suite covers:
-
-- Input validation (SSRF, injection, length)
-- File filtering (markup, ambiguous)
-- LLM response parsing (JSON extraction, schema validation)
-- Diff position mapping
-- Secret redaction
-
-```bash
-npm test
-
-# Run specific test file
-npm test -- --testPathPattern=validation
-
-# Coverage report
-npm test -- --coverage
-```
+**MINOR** issues are posted as good-practice suggestions and won't block your PR.
 
 ## Security
 
@@ -895,20 +633,19 @@ npm test -- --coverage
 
 ax-review integrates [Gitleaks](https://github.com/gitleaks/gitleaks) to prevent sensitive data from being sent to LLM APIs:
 
-```bash
+```yaml
 # Install Gitleaks in your workflow
 - name: Install Gitleaks
   run: |
-    curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz | tar -xz
+    curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz | tar -xz
     sudo mv gitleaks /usr/local/bin/gitleaks
     gitleaks version
 ```
 
 **How it works:**
-1. Scans all PR file diffs before sending to LLM
-2. Detects 200+ secret types (API keys, tokens, passwords)
-3. Redacts secrets to `[REDACTED]` in the analysis
-4. Blocks workflow if secrets cannot be safely redacted
+1. Scans filtered PR file diffs before sending to the LLM
+2. Detects secrets (API keys, tokens, passwords) and redacts matches to `[REDACTED]`
+3. Logs a warning and skips scanning if the `gitleaks` binary is not installed
 
 ### API Key Handling
 
@@ -930,12 +667,14 @@ permissions:
 
 ### Input Validation
 
-All inputs are validated to prevent injection attacks:
+All inputs are validated before use:
 
-- `ollama-url`: HTTP/HTTPS only, blocks private IPs (SSRF)
-- `model`: Alphanumeric characters, dots, dashes, underscores, colons only
-- `api-key`: Length validation, control character detection
-- File paths: Path traversal prevention, character sanitization
+- `ollama-url`: HTTP/HTTPS only, blocks private IPs (SSRF protection; localhost allowed for local development)
+- `model`: Alphanumeric characters, dots, dashes, underscores, colons, and forward slashes only
+- `api-key`: Length validation and control character rejection
+- File paths: Path traversal removal and character sanitization in prompts
+
+See [TECHNICAL_SPEC.md](TECHNICAL_SPEC.md#security-implementation) for implementation details.
 
 ## Troubleshooting
 
@@ -958,14 +697,14 @@ For Ollama Cloud, get your key from [ollama.com/settings/keys](https://ollama.co
 
 #### Gitleaks Not Found
 
-**Problem:** `gitleaks: command not found`
+**Problem:** `Gitleaks not found - skipping secret detection`
 
-**Solution:** Install Gitleaks in your workflow:
+**Solution:** Install Gitleaks in your workflow before running `ax-review`:
 
 ```yaml
 - name: Install Gitleaks
   run: |
-    curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz | tar -xz
+    curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz | tar -xz
     sudo mv gitleaks /usr/local/bin/gitleaks
     gitleaks version
 ```
@@ -988,20 +727,21 @@ permissions:
 **Problem:** Action completes with "0 issues found" but you know there are a11y problems.
 
 **Possible causes:**
-1. **File extension not detected** — `.js` files with JSX need content scanning
-2. **Issue on unchanged lines** — Only added lines (+ prefix) are analyzed
-3. **Draft PR skipped** — Set `skip-drafts: false` to analyze drafts
+1. **Filtered by `wcag-levels` or `exclude-paths`** — Check your workflow inputs
+2. **Issue on unchanged lines** — Only added (`+`) lines in the PR diff are flagged
+3. **Draft PR or `skip-a11y` label** — Set `skip-drafts: false` or remove `skip-a11y`
+4. **File skipped by blocklist or content scan** — Check action logs for skipped/filtered files
 
-**Solution:** Check the action logs for file detection details.
+**Solution:** Enable `ACTIONS_STEP_DEBUG: true` and inspect the action logs for file detection and filtering details.
 
-#### Rate Limit Errors (Gemini)
+#### Rate Limit Errors
 
 **Problem:** `429 Resource Exhausted` or quota errors.
 
 **Solution:**
 1. Reduce `batch-size` to process fewer files per request
-2. Wait and retry (action has automatic retry with backoff)
-3. Upgrade your Gemini API quota
+2. Wait and retry (Gemini, OpenRouter, and LiteLLM clients automatically retry with exponential backoff)
+3. Upgrade your provider API quota or switch providers/models
 
 #### Self-Hosted Ollama Connection Failed
 
@@ -1009,7 +749,7 @@ permissions:
 
 **Solution:**
 1. Verify the server URL is accessible from GitHub Actions runners
-2. Ensure the URL scheme is `http://` or `https://`
+2. Ensure the URL scheme is `http://` or `https://` and not a private LAN IP blocked by SSRF checks
 3. Check firewall rules for the server
 
 ```yaml
@@ -1018,14 +758,14 @@ ollama-url: ${{ secrets.OLLAMA_SERVER_URL }}
 
 #### No Files to Analyze
 
-**Problem:** "Found 0 files to analyze" in logs.
+**Problem:** "No web files found to analyze" in logs.
 
 **Possible causes:**
-1. All files filtered by `shouldSkipFile` (node_modules, minified files)
+1. All files filtered by skip patterns (`node_modules`, minified files, tests, configs, etc.) or `exclude-paths`
 2. `max-files` limit too low
-3. No web-relevant files in the PR
+3. No web-relevant files or markup patterns in the PR diff
 
-**Solution:** Check what file patterns are being skipped in the logs.
+**Solution:** Check the workflow logs and adjust `max-files` or `exclude-paths` if needed.
 
 ### Debugging
 
@@ -1033,106 +773,53 @@ Enable verbose logging in GitHub Actions:
 
 ```yaml
 - name: Run Accessibility Review
-  uses: your-org/ax-review@v1
+  uses: rtCamp/ax-review@v1.4.1
   env:
     ACTIONS_STEP_DEBUG: true
   with:
     # ... your config
 ```
 
-This shows:
-- File filtering decisions
-- LLM request/response (without secrets)
-- Batch processing details
-- Position mapping for comments
-
 ### Getting Help
 
 1. Check this troubleshooting section
-2. Review [GitHub Issues](https://github.com/your-org/ax-review/issues) for similar problems
+2. Review [GitHub Issues](https://github.com/rtCamp/ax-review/issues) for similar problems
 3. Open a new issue with:
    - Workflow YAML (redact secrets)
    - Full action logs
    - PR file types being analyzed
 
-## License
+## Architecture & Development
 
-MIT License
+Internal architecture, module responsibilities, hybrid file detection rules, LLM provider implementation details, and build scripts are documented in [TECHNICAL_SPEC.md](TECHNICAL_SPEC.md).
 
-```
-Copyright (c) 2024
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
+For local setup and pull request guidelines, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Contributing
 
-We welcome contributions! Here's how to get started:
+Contributions, bug reports, and suggestions are welcome!
 
-### Development Setup
+Please read our [Contributing Guidelines](CONTRIBUTING.md) before submitting a pull request.
 
-1. Fork the repository
-2. Clone your fork: `git clone https://github.com/your-username/ax-review`
-3. Install dependencies: `npm install`
-4. Create a feature branch: `git checkout -b feature/my-feature`
+## Important Links
 
-### Making Changes
+- **[Usage Examples](#usage-examples)** – Ready-to-use GitHub Actions workflows for different setups.
+- **[Configuration](#configuration)** – Available inputs, options, and default values.
+- **[WCAG Criteria](#wcag-criteria)** – Accessibility criteria covered by ax-review.
+- **[Security](#security)** – Information about secret detection, API key handling, and permissions.
+- **[Troubleshooting](#troubleshooting)** – Solutions to common setup and execution issues.
+- **[Technical Specification](TECHNICAL_SPEC.md)** – System architecture, pipeline, module reference, and development details.
+- **[Contributing Guidelines](CONTRIBUTING.md)** – How to set up the project and contribute changes.
+- **[GitHub Repository](https://github.com/rtCamp/ax-review)** – Source code and project updates.
+- **[Report a Bug](https://github.com/rtCamp/ax-review/issues)** – Report problems or unexpected behavior.
+- **[Request a Feature](https://github.com/rtCamp/ax-review/issues)** – Suggest improvements or new capabilities.
 
-1. **Code Style**: Follow existing TypeScript conventions
-2. **Tests**: Add tests for new functionality
-3. **Documentation**: Update README.md and TECHNICAL_SPEC.md
-4. **Commits**: Use conventional commit messages
+## License
 
-### Running Tests
-
-```bash
-# Run all tests
-npm test
-
-# Type checking
-npm run typecheck
-
-# Build
-npm run build
-```
-
-### Pull Request Process
-
-1. Ensure all tests pass: `npm test && npm run typecheck`
-2. Update documentation for changed behavior
-3. Add entries to CHANGELOG.md
-4. Submit PR with description of changes
-
-### Reporting Issues
-
-Use [GitHub Issues](https://github.com/your-org/ax-review/issues) for:
-
-- Bug reports
-- Feature requests
-- Documentation improvements
-
-Please include:
-- Steps to reproduce
-- Expected vs actual behavior
-- Workflow YAML (redact secrets)
-- Action logs
+This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
 
 ---
 
-Built with ❤️ for accessible web development.
+<p align="center">
+  <a href="https://rtcamp.com"><img src="https://n8e0ka87m9.gdcdn.us/kfnbt046p8/GitHub_Banner.webp" alt="rtCamp — high-performance enterprise WordPress" width="100%"></a>
+</p>

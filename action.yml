@@ -1,6 +1,6 @@
 name: 'ax-review'
 description: 'Automated WCAG 2.2 accessibility review of PR diffs using LLMs'
-author: ''
+author: 'rtCamp'
 branding:
   icon: 'eye'
   color: 'blue'
@@ -35,7 +35,7 @@ inputs:
     default: 'checks'
 
   fail-on-issues:
-    description: 'Fail the action if VIOLATION issues are found'
+    description: 'Fail the action if violation issues (CRITICAL, SERIOUS, or MODERATE) are found'
     required: false
     default: 'true'
 
@@ -85,10 +85,10 @@ outputs:
     description: 'Total number of issues found'
 
   violations:
-    description: 'Number of VIOLATION severity issues'
+    description: 'Number of violation issues (CRITICAL, SERIOUS, or MODERATE)'
 
   good-practices:
-    description: 'Number of GOOD_PRACTICE severity issues'
+    description: 'Number of good-practice suggestions (MINOR)'
 
 runs:
   using: 'node24'

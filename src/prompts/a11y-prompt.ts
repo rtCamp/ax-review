@@ -449,7 +449,7 @@ Only report findings that pass this PR-relevance test. Anchor every finding to a
     ? `
 ## Pre - existing Accessibility Findings(CONTEXT / REFERENCE ONLY)
 
-Automated tools ran earlier in the his workflow and produced the findings below.
+Automated tools ran earlier in this workflow and produced the findings below.
 
 ### How to use these findings
 

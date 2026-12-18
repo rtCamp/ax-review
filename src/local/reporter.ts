@@ -113,9 +113,11 @@ function buildJsonReport(opts: PreparedReportData): string {
       discovered: collection.totalDiscovered,
       analyzed: collection.files.length,
       skipped: {
+        unmatchedInclude: collection.skippedByInclude,
         pattern: collection.skippedByPattern,
         nonWeb: collection.skippedByType,
         excluded: collection.skippedByExclude,
+        other: collection.skippedOther,
       },
     },
     batches: {
@@ -174,9 +176,15 @@ function buildMarkdownReport(opts: PreparedReportData): string {
   lines.push(`| WCAG Levels | ${config.wcagLevels.join(', ')} |`);
   lines.push(`| Files Discovered | ${collection.totalDiscovered} |`);
   lines.push(`| Files Analyzed | ${collection.files.length} |`);
+  if (collection.skippedByInclude > 0) {
+    lines.push(`| Skipped (outside \`--include\`) | ${collection.skippedByInclude} |`);
+  }
   lines.push(`| Skipped (pattern) | ${collection.skippedByPattern} |`);
   lines.push(`| Skipped (non-web) | ${collection.skippedByType} |`);
   lines.push(`| Skipped (excluded) | ${collection.skippedByExclude} |`);
+  if (collection.skippedOther > 0) {
+    lines.push(`| Skipped (size / unreadable / max-files) | ${collection.skippedOther} |`);
+  }
   lines.push(`| Batches | ${result.successfulBatches}/${result.totalBatches} succeeded |`);
   const durationMs = finishedAt.getTime() - startedAt.getTime();
   lines.push(`| Duration | ${(durationMs / 1000).toFixed(1)} s |`);
@@ -319,7 +327,7 @@ function getSafeCodeFence(content: string): string {
  */
 function formatIssueBlock(issue: A11yIssue): string[] {
   const icon = SEVERITY_ICONS[issue.severity];
-  const lineRef = issue.line ? ` — line ${issue.line}` : '';
+  const lineRef = issue.line !== null && issue.line !== undefined ? ` — line ${issue.line}` : '';
   const summaryTitle = formatSummaryHtml(issue.title);
   const summaryMeta = `WCAG ${escapeHtml(issue.wcag_criterion)} · Level ${issue.wcag_level}`;
   const fence = getSafeCodeFence(issue.suggestion);

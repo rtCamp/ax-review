@@ -50,7 +50,7 @@ npx ax-review --help
 | `--model <name>` | `AX_MODEL` | provider default | Model override |
 | `--ollama-url <url>` | `AX_OLLAMA_URL` | `https://ollama.com` | Ollama base URL |
 | `--batch-size <n>` | `AX_BATCH_SIZE` | `20` | Files per LLM batch |
-| `--max-files <n>` | `AX_MAX_FILES` | `0` (unlimited) | Cap on files analyzed |
+| `--max-files <n>` | `AX_MAX_FILES` | `0` (unlimited) | Cap on files analyzed (`0` scans all matching files; note the GitHub Action defaults to `100` — use `--include` or `--max-files` on large repos) |
 | `--wcag-levels <A,AA,AAA>` | `AX_WCAG_LEVELS` | `A,AA,AAA` | Filter by WCAG level |
 | `--format <md\|json\|both>` | `AX_REPORT_FORMAT` | `md` | Report format (`md`, `json`, or `both`) |
 | `--output <file\|dir>` | `AX_OUTPUT_FILE` | `a11y-report.md` (`.json` for `--format json`) | Report file or directory path |
@@ -120,7 +120,7 @@ With `--format json` (or `both`), the JSON output includes run metadata, file/ba
 | Code | Meaning |
 |------|---------|
 | `0` | No violations found |
-| `1` | Fatal error (config, LLM init failed, etc.) |
+| `1` | Fatal error (bad config, no analyzable files found, or all batches failed) |
 | `2` | Violations found (useful for CI `if` conditions) |
 
 ## Key differences from the PR diff audit

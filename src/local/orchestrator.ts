@@ -81,7 +81,7 @@ export async function runLocalAudit(
   let filesToAnalyze = files;
   if (!skipSecretScan) {
     log(verbose, 'Scanning for secrets (Gitleaks)…');
-    const { files: redacted, secretsFound, skipped } = await redactSecrets(files);
+    const { files: redacted, secretsFound, skipped } = await redactSecrets(files, true);
 
     if (skipped) {
       warn('Secret scan failed. Skipping analysis to prevent potential secret exposure.');

@@ -8,7 +8,7 @@
  */
 
 // At first to ensure @actions/core is patched before any other module
-import './core-shim';
+import { setVerbose } from './core-shim';
 
 import { parseLocalConfig, printUsage } from './config';
 import { collectFiles } from './file-collector';
@@ -34,6 +34,8 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  setVerbose(config.verbose);
+
   const startedAt = new Date();
 
   console.log(`\nax-review local audit`);
@@ -57,16 +59,21 @@ async function main(): Promise<void> {
     verbose: config.verbose,
   });
 
+  const totalSkipped =
+    collection.skippedByInclude +
+    collection.skippedByExclude +
+    collection.skippedByPattern +
+    collection.skippedByType +
+    collection.skippedOther;
   console.log(
     `  Found ${collection.files.length} files to analyze ` +
-    `(${collection.totalDiscovered} discovered, ` +
-    `${collection.skippedByExclude + collection.skippedByPattern + collection.skippedByType} skipped)`
+    `(${collection.totalDiscovered} discovered, ${totalSkipped} skipped)`
   );
 
   if (collection.files.length === 0) {
-    console.warn('\n  No web files found matching the given criteria. Nothing to analyze.');
-    console.warn('  Tip: Use --include to specify file patterns, or check your --repo path.\n');
-    process.exit(0);
+    console.error('\n  No web files found matching the given criteria. Nothing to analyze.');
+    console.error(' Tip: Use --include to specify file patterns, or check your --repo path.\n');
+    process.exit(1);
   }
 
   // Step 2: Initialize LLM
@@ -140,6 +147,11 @@ async function main(): Promise<void> {
 
   if (result.failedBatches.length > 0) {
     console.warn(` ⚠️  ${result.failedBatches.length} batch(es) failed. Some files may not have been analyzed.`);
+  }
+
+  if (result.totalBatches === 0 || (result.failedBatches.length > 0 && result.successfulBatches === 0)) {
+    console.error('\n[ax-review] Analysis did not complete: no batches were processed.\n');
+    process.exit(1);
   }
 
   if (stats.violations > 0) {

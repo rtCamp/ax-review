@@ -13,7 +13,14 @@
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 
+let verboseOverride: boolean | undefined;
+
+export function setVerbose(enabled: boolean): void {
+  verboseOverride = enabled;
+}
+
 function isVerbose(): boolean {
+  if (verboseOverride !== undefined) return verboseOverride;
   return process.env['AX_VERBOSE'] === 'true' || process.argv.includes('--verbose');
 }
 

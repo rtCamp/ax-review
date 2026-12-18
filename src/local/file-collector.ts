@@ -20,11 +20,35 @@ import {
  * Extensions skipped by default in local repo audits unless explicitly
  * targeted by an `--include` pattern
  */
-const LOCAL_DEFAULT_SKIP_EXTENSIONS = new Set(['md', 'mdx', 'yml', 'yaml']);
+const LOCAL_DEFAULT_SKIP_EXTENSIONS = new Set(['md', 'yml', 'yaml']);
 
+/**
+ * Expands brace patterns in a glob pattern string.
+ * For example, "src/{foo,bar}.js" expands to ["src/foo.js", "src/bar.js"].
+ *
+ * @param pattern - Glob pattern with optional brace expansion
+ * @returns Array of expanded glob patterns
+ */
+function expandBraces(pattern: string): string[] {
+  const braceMatch = pattern.match(/\{([^}]+)\}/);
+  if (!braceMatch) return [pattern];
+  const prefix = pattern.slice(0, braceMatch.index);
+  const suffix = pattern.slice(braceMatch.index! + braceMatch[0].length);
+  return braceMatch[1]!.split(',').flatMap(alt => expandBraces(prefix + alt + suffix));
+}
+
+/**
+ * Checks if any of the include paths explicitly target a file extension.
+ *
+ * @param includePaths - Array of include glob patterns
+ * @param ext - File extension to check (without leading dot)
+ * @returns True if any include pattern explicitly targets the extension
+ */
 function includeExplicitlyTargetsExtension(includePaths: string[], ext: string): boolean {
-  const extPattern = new RegExp(`\\.${ext}(?:[,}]|$)`, 'i');
-  return includePaths.some(pat => extPattern.test(pat.trim()));
+  const extPattern = new RegExp(`\\.${ext}$`, 'i');
+  return includePaths
+    .flatMap(pat => expandBraces(pat.trim()))
+    .some(expanded => extPattern.test(expanded));
 }
 
 /** Hard-skip directory names regardless of include patterns. */
@@ -57,12 +81,9 @@ function matchGlob(pattern: string, filePath: string): boolean {
   const rawPat = pattern.trim().replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/^\/+/, '');
   if (!rawPat) return false;
 
-  const braceMatch = rawPat.match(/\{([^}]+)\}/);
-  if (braceMatch) {
-    const prefix = rawPat.slice(0, braceMatch.index);
-    const suffix = rawPat.slice(braceMatch.index! + braceMatch[0].length);
-    const alternatives = braceMatch[1]!.split(',');
-    return alternatives.some(alt => matchGlob(prefix + alt + suffix, p));
+  const expanded = expandBraces(rawPat);
+  if (expanded.length > 1 || expanded[0] !== rawPat) {
+    return expanded.some(alt => matchGlob(alt, p));
   }
 
   const hasGlobChars = /[*?]/.test(rawPat);
@@ -162,9 +183,11 @@ export interface CollectFilesOptions {
 export interface CollectionResult {
   files: FilePatch[];
   totalDiscovered: number;
+  skippedByInclude: number;
   skippedByPattern: number;
   skippedByType: number;
   skippedByExclude: number;
+  skippedOther: number;
 }
 
 /**
@@ -191,10 +214,11 @@ export function collectFiles(opts: CollectFilesOptions): CollectionResult {
     rel: path.relative(repoPath, abs).replace(/\\/g, '/'),
   }));
 
-  // Apply inclusion/exlusion filters
+  // Apply inclusion/exclusion filters
   const afterInclude = includePaths.length > 0
     ? withRelative.filter(f => matchesAny(includePaths, f.rel))
     : withRelative;
+  const skippedByInclude = withRelative.length - afterInclude.length;
 
   let skippedByExclude = 0;
   const afterExclude = afterInclude.filter(f => {
@@ -222,7 +246,14 @@ export function collectFiles(opts: CollectFilesOptions): CollectionResult {
     return true;
   });
 
+  if (skippedByDefaultExt > 0) {
+    console.log(
+      `Skipped ${skippedByDefaultExt} default doc/config file(s) (.md, .yml, .yaml) — pass --include "*.md" to include`
+    );
+  }
+
   // Read file content and build FilePatch objects
+  let skippedOther = 0;
   const rawPatches: FilePatch[] = [];
   for (const { abs, rel } of afterSkip) {
     try {
@@ -231,22 +262,24 @@ export function collectFiles(opts: CollectFilesOptions): CollectionResult {
       // Might need to check this again and update after the actual real world testing.
       if (stat.size > 2 * 1024 * 1024) {
         if (verbose) console.log(`[collector] Skipping large file: ${rel}`);
+        skippedOther++;
         continue;
       }
       const content = fs.readFileSync(abs, 'utf-8');
-      const patchContent = content
-        .split('\n')
+      const lines = content === '' ? [] : content.replace(/\r?\n$/, '').split('\n');
+      const patchContent = lines
         .map(line => `+${line}`)
         .join('\n');
       rawPatches.push({
         filename: rel,
         patch: patchContent,
         status: 'added',
-        additions: content.split('\n').length,
+        additions: lines.length,
         deletions: 0,
       });
     } catch {
       // Ignore files that cannot be read
+      skippedOther++;
     }
   }
 
@@ -257,18 +290,27 @@ export function collectFiles(opts: CollectFilesOptions): CollectionResult {
   if (verbose) {
     console.log(
       `[collector] ${webFiles.length} web files after filtering ` +
-      `(excluded: ${skippedByExclude}, skip-pattern: ${skippedByPattern}, non-web: ${skippedByType})`
+      `(unmatched-include: ${skippedByInclude}, excluded: ${skippedByExclude}, skip-pattern: ${skippedByPattern}, non-web: ${skippedByType}, other: ${skippedOther})`
     );
   }
 
   const files = maxFiles > 0 ? webFiles.slice(0, maxFiles) : webFiles;
 
   if (maxFiles > 0 && webFiles.length > maxFiles) {
+    skippedOther += webFiles.length - files.length;
     console.warn(
       `[collector] Found ${webFiles.length} files but --max-files=${maxFiles}. ` +
       `Analyzing first ${maxFiles}. Increase --max-files to analyze more.`
     );
   }
 
-  return { files, totalDiscovered, skippedByPattern, skippedByType, skippedByExclude };
+  return {
+    files,
+    totalDiscovered,
+    skippedByInclude,
+    skippedByPattern,
+    skippedByType,
+    skippedByExclude,
+    skippedOther,
+  };
 }

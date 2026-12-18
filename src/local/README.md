@@ -46,7 +46,7 @@ npx ax-review --help
 | `--include <glob> ...` | `AX_INCLUDE_PATHS` | _(all web files)_ | Glob patterns or directory prefixes (`src/`) to include (repeatable) |
 | `--exclude <glob> ...` | `AX_EXCLUDE_PATHS` | _(none)_ | Glob patterns or directory prefixes (`tests/`) to exclude (repeatable) |
 | `--provider <name>` | `AX_LLM_PROVIDER` | `gemini` | `gemini` \| `ollama` \| `openrouter` \| `litellm` |
-| `--api-key <key>` | `AX_API_KEY` | — | Also checks `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `OLLAMA_API_KEY`, `LITELLM_API_KEY` |
+| `--api-key <key>` | `AX_API_KEY` | — | Optional for self-hosted `--ollama-url`; also checks `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `OLLAMA_API_KEY`, `LITELLM_API_KEY` |
 | `--model <name>` | `AX_MODEL` | provider default | Model override |
 | `--ollama-url <url>` | `AX_OLLAMA_URL` | `https://ollama.com` | Ollama base URL |
 | `--batch-size <n>` | `AX_BATCH_SIZE` | `20` | Files per LLM batch |

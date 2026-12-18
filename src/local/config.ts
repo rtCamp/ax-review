@@ -522,7 +522,7 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
   const verbose = rawVerbose.toLowerCase() === 'true' || rawVerbose === '';
 
   // Validate provider config
-  validateProviderConfig(llmProvider, apiKey);
+  validateProviderConfig(llmProvider, apiKey, ollamaUrl);
 
   return {
     repoPath,
@@ -646,13 +646,24 @@ function parseWcagLevels(raw: string): WcagLevel[] {
 }
 
 /**
+ * Check if the given Ollama URL is the default cloud URL.
+ *
+ * @param ollamaUrl The Ollama URL to check.
+ * @returns True if the URL is the default cloud URL, false otherwise.
+ */
+function isCloudOllamaUrl(ollamaUrl: string): boolean {
+  return ollamaUrl.replace(/\/+$/, '').toLowerCase() === ACTION_DEFAULTS.OLLAMA_URL.toLowerCase();
+}
+
+/**
  * Validate that the provider configuration is correct, especially regarding API keys.
  *
  * @param provider The LLM provider.
  * @param apiKey The API key (if any).
+ * @param ollamaUrl The configured Ollama URL.
  * @throws Error if the configuration is invalid.
  */
-function validateProviderConfig(provider: LLMProvider, apiKey?: string): void {
+function validateProviderConfig(provider: LLMProvider, apiKey?: string, ollamaUrl: string = ACTION_DEFAULTS.OLLAMA_URL): void {
   if (provider === 'gemini' && !apiKey) {
     throw new Error(
       "API key required for Gemini. Set --api-key or the AX_API_KEY / GEMINI_API_KEY env var.\n" +
@@ -670,10 +681,11 @@ function validateProviderConfig(provider: LLMProvider, apiKey?: string): void {
       "API key required for LiteLLM. Set --api-key or AX_API_KEY / LITELLM_API_KEY env var."
     );
   }
-  if (provider === 'ollama' && !apiKey) {
+  if (provider === 'ollama' && !apiKey && isCloudOllamaUrl(ollamaUrl)) {
     throw new Error(
-      "API key required for Ollama Cloud. Set --api-key or AX_API_KEY / OLLAMA_API_KEY env var.\n" +
-      "Get a key at https://ollama.com/settings/keys"
+      "API key required for Ollama Cloud. Set --api-key or AX_API_KEY / OLLAMA_API_KEY env var,\n" +
+      "or pass a self-hosted --ollama-url (e.g. http://localhost:11434).\n" +
+      "Get a cloud key at https://ollama.com/settings/keys"
     );
   }
 }

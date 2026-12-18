@@ -72,8 +72,8 @@ export interface GeminiConfig {
  * Configuration for Ollama Cloud provider.
  */
 export interface OllamaConfig {
-  /** API key from ollama.com (required for cloud access) */
-  apiKey: string;
+  /** API key from ollama.com (required for cloud access; optional for self-hosted Ollama) */
+  apiKey?: string;
   /** Model name (default: minimax-m2.7:cloud) */
   model?: string;
   /** Ollama Cloud API endpoint (default: https://ollama.com) */

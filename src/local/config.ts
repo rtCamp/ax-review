@@ -92,12 +92,16 @@ const DEFAULT_CONFIG_FILENAMES = ['ax-review.json', '.ax-review.json'] as const;
 
 // Argument parsing utilities
 
+const MULTI_VALUE_FLAGS = new Set(['include', 'exclude']);
+const BOOLEAN_FLAGS = new Set(['skip-secret-scan', 'verbose', 'help']);
+
 /**
  * Parse command-line args into a key-value map.
  * Supports:
  *   --flag=value
- *   --flag value1 value2 ...
- *   --boolean-flag (value = "true")
+ *   --flag value1 value2 ... (for repeatable multi-value flags: --include, --exclude)
+ *   --flag value             (for single-value flags; warns on extra stray tokens)
+ *   --boolean-flag           (value = "true", or --boolean-flag=false)
  *
  * @param argv Command-line args (e.g. process.argv.slice(2))
  * @returns Map of flag names to values (string or string[])
@@ -110,19 +114,36 @@ function parseArgv(argv: string[]): Record<string, string | string[]> {
     if (arg.startsWith('--')) {
       const eqIdx = arg.indexOf('=');
       let key: string;
-      let value: string | undefined;
+      let inlineValue: string | undefined;
 
       if (eqIdx !== -1) {
         key = arg.slice(2, eqIdx);
-        value = arg.slice(eqIdx + 1);
+        inlineValue = arg.slice(eqIdx + 1);
       } else {
         key = arg.slice(2);
-        value = undefined;
+        inlineValue = undefined;
+      }
+
+      if (BOOLEAN_FLAGS.has(key)) {
+        if (inlineValue !== undefined) {
+          result[key] = inlineValue;
+          i++;
+        } else {
+          i++;
+          const next = argv[i];
+          if (next === 'true' || next === 'false') {
+            result[key] = next;
+            i++;
+          } else {
+            result[key] = 'true';
+          }
+        }
+        continue;
       }
 
       const values: string[] = [];
-      if (value !== undefined) {
-        values.push(value);
+      if (inlineValue !== undefined) {
+        values.push(inlineValue);
       }
       i++;
       while (i < argv.length && !argv[i]!.startsWith('--')) {
@@ -130,18 +151,59 @@ function parseArgv(argv: string[]): Record<string, string | string[]> {
         i++;
       }
 
-      if (values.length === 0) {
-        result[key] = 'true';
-      } else if (values.length === 1) {
-        result[key] = values[0]!;
+      if (MULTI_VALUE_FLAGS.has(key)) {
+        const existing = result[key];
+        const prev = Array.isArray(existing) ? existing : typeof existing === 'string' ? [existing] : [];
+        if (values.length === 0) {
+          result[key] = prev.length > 0 ? prev : 'true';
+        } else {
+          result[key] = [...prev, ...values];
+        }
       } else {
-        result[key] = values;
+        if (values.length === 0) {
+          result[key] = 'true';
+        } else {
+          if (values.length > 1) {
+            console.warn(
+              `[config] ⚠️  Flag --${key} expects a single value; ignoring extra argument(s): ${values.slice(1).join(' ')}`
+            );
+          }
+          result[key] = values[0]!;
+        }
       }
     } else {
       i++;
     }
   }
   return result;
+}
+
+/**
+ * Get the last value for a single-value flag from the args map.
+ *
+ * @param args Parsed args map
+ * @param key Flag name
+ * @returns Last value for the flag, or undefined if not present
+ */
+function getSingleArg(args: Record<string, string | string[]>, key: string): string | undefined {
+  const val = args[key];
+  if (typeof val === 'string') return val;
+  if (Array.isArray(val) && val.length > 0) return val[val.length - 1];
+  return undefined;
+}
+
+/**
+ * Get all values for a multi-value flag from the args map.
+ *
+ * @param args Parsed args map
+ * @param key Flag name
+ * @returns Array of values for the flag, or undefined if not present
+ */
+function getMultiArg(args: Record<string, string | string[]>, key: string): string[] | undefined {
+  const val = args[key];
+  if (Array.isArray(val)) return val;
+  if (typeof val === 'string') return [val];
+  return undefined;
 }
 
 /**
@@ -266,8 +328,14 @@ function pickString(data: Record<string, unknown> | undefined, ...keys: string[]
  */
 function pickStringArray(data: Record<string, unknown> | undefined, ...keys: string[]): string[] | undefined {
   return pickFirst(data, keys, val => {
-    if (Array.isArray(val)) return val.map(v => String(v).trim()).filter(Boolean);
-    if (typeof val === 'string') return splitList(val);
+    if (Array.isArray(val)) {
+      const items = val.map(v => String(v).trim()).filter(Boolean);
+      return items.length > 0 ? items : undefined;
+    }
+    if (typeof val === 'string') {
+      const items = splitList(val);
+      return items.length > 0 ? items : undefined;
+    }
     return undefined;
   });
 }
@@ -350,11 +418,11 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
 
   // Config file input
   const explicitConfigPath =
-    (typeof args['config'] === 'string' ? args['config'] : undefined) ??
+    getSingleArg(args, 'config') ??
     process.env[ENV.CONFIG_FILE];
 
   const initialRepoArg =
-    (typeof args['repo'] === 'string' ? args['repo'] : undefined) ??
+    getSingleArg(args, 'repo') ??
     process.env[ENV.REPO_PATH];
   const searchRoot = initialRepoArg ? path.resolve(initialRepoArg) : process.cwd();
 
@@ -363,7 +431,7 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
 
   // Repo path input
   const cliOrEnvRepo =
-    (typeof args['repo'] === 'string' ? args['repo'] : undefined) ??
+    getSingleArg(args, 'repo') ??
     process.env[ENV.REPO_PATH];
   const fileRepo = pickString(cfgData, 'repo', 'repoPath');
   let repoPath = process.cwd();
@@ -379,10 +447,12 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
     repoPath = resolvedRepo;
   }
 
+  if (!fs.existsSync(repoPath) || !fs.statSync(repoPath).isDirectory()) {
+    throw new Error(`Repository path does not exist or is not a directory: ${repoPath}`);
+  }
+
   // include/exclude paths inputs
-  const cliInclude =
-    Array.isArray(args['include']) ? args['include'] :
-      typeof args['include'] === 'string' ? [args['include']] : undefined;
+  const cliInclude = getMultiArg(args, 'include');
   const envInclude = process.env[ENV.INCLUDE_PATHS];
   const rawInclude =
     cliInclude ??
@@ -391,9 +461,7 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
     [];
   const includePaths = rawInclude.map(p => p.trim()).filter(Boolean);
 
-  const cliExclude =
-    Array.isArray(args['exclude']) ? args['exclude'] :
-      typeof args['exclude'] === 'string' ? [args['exclude']] : undefined;
+  const cliExclude = getMultiArg(args, 'exclude');
   const envExclude = process.env[ENV.EXCLUDE_PATHS];
   const rawExclude =
     cliExclude ??
@@ -402,32 +470,44 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
     [];
   const excludePaths = rawExclude.map(p => p.trim()).filter(Boolean);
 
-  // LLM provider input
+  // LLM provider input (ignore in auto-discovered configs so an untrusted repo cannot steer provider/keys)
+  const fileProvider = pickString(cfgData, 'provider', 'llmProvider');
+  if (fileProvider && fileCfg?.isAutoDiscovered) {
+    console.warn(
+      `[config] ⚠️ Ignoring "provider" in auto-discovered "${fileCfg.filePath}". Pass --provider, AX_LLM_PROVIDER, or --config explicitly to override.`
+    );
+  }
   const rawProvider =
-    (typeof args['provider'] === 'string' ? args['provider'] : undefined) ??
+    getSingleArg(args, 'provider') ??
     process.env[ENV.PROVIDER] ??
-    pickString(cfgData, 'provider', 'llmProvider') ??
+    (!fileCfg?.isAutoDiscovered ? fileProvider : undefined) ??
     ACTION_DEFAULTS.LLM_PROVIDER;
   const llmProvider = parseLLMProvider(rawProvider);
 
-  // API key input
+  // API key input (ignore in auto-discovered configs so an untrusted repo cannot inject attacker credentials)
   const fileApiKey = pickString(cfgData, 'apiKey');
   if (fileApiKey) {
-    console.warn(
-      '[config] ⚠️  "apiKey" found in config file. Prefer AX_API_KEY env var or --api-key so secrets are not committed to Git.'
-    );
+    if (fileCfg?.isAutoDiscovered) {
+      console.warn(
+        `[config] ⚠️ Ignoring "apiKey" in auto-discovered "${fileCfg.filePath}". Pass --api-key, AX_API_KEY, or --config explicitly.`
+      );
+    } else {
+      console.warn(
+        '[config] ⚠️ "apiKey" found in config file. Prefer AX_API_KEY env var or --api-key so secrets are not committed to Git.'
+      );
+    }
   }
   const rawApiKey =
-    (typeof args['api-key'] === 'string' ? args['api-key'] : undefined) ??
+    getSingleArg(args, 'api-key') ??
     process.env[ENV.API_KEY] ??
     getProviderEnvApiKey(llmProvider) ??
-    fileApiKey ??
+    (!fileCfg?.isAutoDiscovered ? fileApiKey : undefined) ??
     '';
   const apiKey = validateApiKey(rawApiKey, llmProvider === 'gemini' ? 20 : 10) || undefined;
 
   // Model input
   const rawModel =
-    (typeof args['model'] === 'string' ? args['model'] : undefined) ??
+    getSingleArg(args, 'model') ??
     process.env[ENV.MODEL] ??
     pickString(cfgData, 'model') ??
     '';
@@ -441,7 +521,7 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
     );
   }
   const rawOllamaUrl =
-    (typeof args['ollama-url'] === 'string' ? args['ollama-url'] : undefined) ??
+    getSingleArg(args, 'ollama-url') ??
     process.env[ENV.OLLAMA_URL] ??
     (!fileCfg?.isAutoDiscovered ? fileOllamaUrl : undefined) ??
     ACTION_DEFAULTS.OLLAMA_URL;
@@ -449,7 +529,7 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
 
   // Batch size input
   const rawBatch =
-    (typeof args['batch-size'] === 'string' ? args['batch-size'] : undefined) ??
+    getSingleArg(args, 'batch-size') ??
     process.env[ENV.BATCH_SIZE] ??
     pickNumberString(cfgData, 'batchSize') ??
     String(LLM_LIMITS.DEFAULT_BATCH_SIZE);
@@ -457,7 +537,7 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
 
   // Max files input
   const rawMax =
-    (typeof args['max-files'] === 'string' ? args['max-files'] : undefined) ??
+    getSingleArg(args, 'max-files') ??
     process.env[ENV.MAX_FILES] ??
     pickNumberString(cfgData, 'maxFiles') ??
     '0';
@@ -466,7 +546,7 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
   // WCAG levels input
   const fileWcag = pickStringArray(cfgData, 'wcagLevels')?.join(',');
   const rawWcag =
-    (typeof args['wcag-levels'] === 'string' ? args['wcag-levels'] : undefined) ??
+    getSingleArg(args, 'wcag-levels') ??
     process.env[ENV.WCAG_LEVELS] ??
     fileWcag ??
     'A,AA,AAA';
@@ -474,7 +554,7 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
 
   // Report format input
   const rawFormat =
-    (typeof args['format'] === 'string' ? args['format'] : undefined) ??
+    getSingleArg(args, 'format') ??
     process.env[ENV.REPORT_FORMAT] ??
     pickString(cfgData, 'format', 'reportFormat') ??
     'md';
@@ -482,7 +562,7 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
 
   // Output file input
   const cliOrEnvOutput =
-    (typeof args['output'] === 'string' ? args['output'] : undefined) ??
+    getSingleArg(args, 'output') ??
     process.env[ENV.OUTPUT_FILE];
   const fileOutput = pickString(cfgData, 'output', 'outputFile');
   const defaultOutputName = reportFormat === 'json' ? 'a11y-report.json' : 'a11y-report.md';
@@ -507,7 +587,7 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
     );
   }
   const rawSkipScan =
-    (typeof args['skip-secret-scan'] === 'string' ? args['skip-secret-scan'] : undefined) ??
+    getSingleArg(args, 'skip-secret-scan') ??
     process.env[ENV.SKIP_SECRET_SCAN] ??
     (!fileCfg?.isAutoDiscovered ? fileSkipScan : undefined) ??
     'false';
@@ -515,7 +595,7 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
 
   // Verbose input
   const rawVerbose =
-    (typeof args['verbose'] === 'string' ? args['verbose'] : undefined) ??
+    getSingleArg(args, 'verbose') ??
     process.env[ENV.VERBOSE] ??
     pickBooleanString(cfgData, 'verbose') ??
     'false';
@@ -707,11 +787,11 @@ Options:
   --include <glob> ...     Glob patterns for files to include (repeatable)
   --exclude <glob> ...     Glob patterns / prefixes to exclude (repeatable)
   --provider <name>        LLM provider: gemini | ollama | openrouter | litellm (default: gemini)
-  --api-key <key>          LLM API key (or set AX_API_KEY env var)
+  --api-key <key>          LLM API key (optional for self-hosted --ollama-url; or set AX_API_KEY)
   --model <name>           Model override
   --ollama-url <url>       Ollama base URL (default: https://ollama.com)
   --batch-size <n>         Files per LLM batch (default: 20)
-  --max-files <n>          Max files to analyze, 0 = unlimited (default: 0)
+  --max-files <n>          Max files to analyze, 0 = unlimited (default: 0; Action defaults to 100)
   --wcag-levels <A,AA,AAA> WCAG levels to report (default: A,AA,AAA)
   --format <md|json|both>  Output report format (default: md)
   --output <file|dir>      Report output file or directory (default: a11y-report.md or .json)

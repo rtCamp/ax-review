@@ -80,6 +80,8 @@ Instead of passing all flags on every run, create an `ax-review.json` (or `.ax-r
 
 Precedence: **CLI flags > Environment variables > Config file > Defaults**.
 
+*(For security, auto-discovered `ax-review.json` / `.ax-review.json` files ignore `provider`, `apiKey`, `ollamaUrl`, and `skipSecretScan` — pass those via CLI flags, environment variables, or an explicit `--config <file>`.)*
+
 ## Setting `AX_API_KEY`
 
 `AX_API_KEY` is a standard OS/shell environment variable (keep it out of committed config files):

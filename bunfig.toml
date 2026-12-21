@@ -7,7 +7,3 @@ production = false
 target = "node"
 minify = true
 sourcemap = "external"
-
-[test]
-preload = ["./tests/setup.ts"]
-coverage = true

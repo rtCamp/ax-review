@@ -188,15 +188,15 @@ function buildHtmlReport(opts: PreparedReportData): string {
   const issuesHtml = filteredIssues.length === 0
     ? '<p class="empty-state">No WCAG 2.2 issues found in the analyzed files.</p>'
     : severityOrder.map(severity => {
-        const severityIssues = grouped[severity];
-        if (!severityIssues || severityIssues.length === 0) return '';
-        const title = severity === 'MINOR' ? 'Minor (Suggestions)' : SEVERITY_TITLES[severity];
-        const byFile = groupByFile(severityIssues);
-        const filesHtml = Array.from(byFile.entries()).map(([file, fileIssues]) => {
-          const itemsHtml = fileIssues.map(issue => {
-            const lineRef = issue.line !== null && issue.line !== undefined ? ` — line ${issue.line}` : '';
-            const sevClass = `sev-${issue.severity.toLowerCase()}`;
-            return `<details class="issue-card">
+      const severityIssues = grouped[severity];
+      if (!severityIssues || severityIssues.length === 0) return '';
+      const title = severity === 'MINOR' ? 'Minor (Suggestions)' : SEVERITY_TITLES[severity];
+      const byFile = groupByFile(severityIssues);
+      const filesHtml = Array.from(byFile.entries()).map(([file, fileIssues]) => {
+        const itemsHtml = fileIssues.map(issue => {
+          const lineRef = issue.line !== null && issue.line !== undefined ? ` — line ${issue.line}` : '';
+          const sevClass = `sev-${issue.severity.toLowerCase()}`;
+          return `<details class="issue-card">
   <summary>
     <span class="badge ${sevClass}">${escapeHtml(issue.severity)}</span>
     <strong>${formatSummaryHtml(issue.title)}</strong>${lineRef}
@@ -214,15 +214,15 @@ function buildHtmlReport(opts: PreparedReportData): string {
     <pre tabindex="0"><code>${escapeHtml(issue.suggestion)}</code></pre>
   </div>
 </details>`;
-          }).join('\n');
-          return `<div class="file-group"><h4><code>${escapeHtml(file)}</code></h4>\n${itemsHtml}</div>`;
         }).join('\n');
+        return `<div class="file-group"><h4><code>${escapeHtml(file)}</code></h4>\n${itemsHtml}</div>`;
+      }).join('\n');
 
-        return `<section class="severity-section">
+      return `<section class="severity-section">
   <h3>${SEVERITY_ICONS[severity]} ${escapeHtml(title)} (${severityIssues.length})</h3>
   ${filesHtml}
 </section>`;
-      }).join('\n');
+    }).join('\n');
 
   const warningsHtml = result.failedBatches.length === 0
     ? ''
@@ -435,7 +435,7 @@ function buildHtmlReport(opts: PreparedReportData): string {
     ${opts.fixResult ? `<section class="card">
       <h2>Automated Fixes</h2>
       <p><strong>Files modified:</strong> ${opts.fixResult.modifiedFiles.length} · <strong>Applied:</strong> ${opts.fixResult.appliedFixes.length} · <strong>Skipped:</strong> ${opts.fixResult.skippedFixes.length}</p>
-      ${opts.prResult?.created && opts.prResult.prUrl ? `<p><strong>Draft PR:</strong> <a href="${escapeHtml(opts.prResult.prUrl)}">${escapeHtml(opts.prResult.prUrl)}</a> (<code>${escapeHtml(opts.prResult.branch ?? '')}</code>)</p>` : ''}
+      ${formatDraftPrHtml(opts.prResult)}
     </section>` : ''}
 
     ${warningsHtml}
@@ -719,4 +719,47 @@ function formatSummaryHtml(text: string): string {
 
   result += escapeHtml(input.slice(lastIndex));
   return result;
+}
+
+/**
+ * Escape text for safe use inside quoted HTML attributes (`&`, `<`, `>`, `"`, `'`).
+ *
+ * @param text The text to escape
+ * @returns Escaped text safe for HTML attributes
+ */
+function escapeHtmlAttr(text: string): string {
+  return escapeHtml(text)
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Check if a string is a valid HTTP or HTTPS URL.
+ *
+ * @param raw The string to check
+ * @returns True if the string is a valid HTTP/HTTPS URL, false otherwise
+ */
+function isHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Format the draft PR information into an HTML snippet.
+ *
+ * @param prResult The draft PR result object
+ * @returns HTML string for the draft PR section
+ */
+function formatDraftPrHtml(prResult: DraftPrResult | undefined): string {
+  if (!prResult?.created || !prResult.prUrl) return '';
+  const url = prResult.prUrl;
+  const branch = escapeHtml(prResult.branch ?? '');
+  const linkOrCode = isHttpUrl(url)
+    ? `<a href="${escapeHtmlAttr(url)}">${escapeHtml(url)}</a>`
+    : `<code>${escapeHtml(url)}</code>`;
+  return `<p><strong>Draft PR:</strong> ${linkOrCode} (<code>${branch}</code>)</p>`;
 }

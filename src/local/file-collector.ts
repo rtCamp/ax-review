@@ -277,7 +277,7 @@ export function collectFiles(opts: CollectFilesOptions): CollectionResult {
         continue;
       }
       const content = fs.readFileSync(abs, 'utf-8');
-      const lines = content === '' ? [] : content.replace(/\r?\n$/, '').split('\n');
+      const lines = content === '' ? [] : content.replace(/\r?\n$/, '').split(/\r?\n/);
       const patchContent = lines
         .map(line => `+${line}`)
         .join('\n');

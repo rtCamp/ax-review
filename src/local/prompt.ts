@@ -157,7 +157,7 @@ Return valid JSON matching this schema:
  * @param line - A single line of code from the file patch.
  * @returns The sanitized line, safe for inclusion in the LLM prompt.
  */
-function sanitizeCodeLine(line: string): string {
+export function sanitizeCodeLine(line: string): string {
   return line
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '')
     .replace(/\[(END CONTENT|CONTENT|FILE|LINES)\]/gi, '[$1_TEXT]');

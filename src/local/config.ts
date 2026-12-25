@@ -64,6 +64,18 @@ export interface LocalAuditConfig {
   /** Verbosity: print progress to stdout */
   verbose: boolean;
 
+  /** Apply AI-generated fixes locally to repository files */
+  applyFixes: boolean;
+
+  /** Commit applied fixes to a new branch and open a draft PR via gh */
+  createPr: boolean;
+
+  /** Target base branch for --create-pr (default: repo default branch) */
+  prBase?: string | undefined;
+
+  /** Branch name for --create-pr */
+  prBranch?: string | undefined;
+
   /** Path to loaded config file, if any */
   configFile?: string | undefined;
 }
@@ -86,20 +98,24 @@ const ENV = {
   OUTPUT_FILE: 'AX_OUTPUT_FILE',
   SKIP_SECRET_SCAN: 'AX_SKIP_SECRET_SCAN',
   VERBOSE: 'AX_VERBOSE',
+  APPLY_FIXES: 'AX_APPLY_FIXES',
+  CREATE_PR: 'AX_CREATE_PR',
+  PR_BASE: 'AX_PR_BASE',
+  PR_BRANCH: 'AX_PR_BRANCH',
 } as const;
 
 const DEFAULT_CONFIG_FILENAMES = ['ax-review.json', '.ax-review.json'] as const;
 
 // Argument parsing utilities
 
-const MULTI_VALUE_FLAGS = new Set(['include', 'exclude']);
-const BOOLEAN_FLAGS = new Set(['skip-secret-scan', 'verbose', 'help']);
+const MULTI_VALUE_FLAGS = new Set(['include', 'exclude', 'format']);
+const BOOLEAN_FLAGS = new Set(['skip-secret-scan', 'verbose', 'apply-fixes', 'create-pr', 'help']);
 
 /**
  * Parse command-line args into a key-value map.
  * Supports:
  *   --flag=value
- *   --flag value1 value2 ... (for repeatable multi-value flags: --include, --exclude)
+ *   --flag value1 value2 ... (for repeatable multi-value flags: --include, --exclude, --format)
  *   --flag value             (for single-value flags; warns on extra stray tokens)
  *   --boolean-flag           (value = "true", or --boolean-flag=false)
  *
@@ -379,7 +395,7 @@ function pickBooleanString(data: Record<string, unknown> | undefined, ...keys: s
  * @param rootDir The root directory to check against
  * @returns True if the target path is inside the root directory, false otherwise
  */
-function isPathInside(targetPath: string, rootDir: string): boolean {
+export function isPathInside(targetPath: string, rootDir: string): boolean {
   const rel = path.relative(rootDir, targetPath);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
@@ -471,37 +487,27 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
   const excludePaths = rawExclude.map(p => p.trim()).filter(Boolean);
 
   // LLM provider input (ignore in auto-discovered configs so an untrusted repo cannot steer provider/keys)
-  const fileProvider = pickString(cfgData, 'provider', 'llmProvider');
-  if (fileProvider && fileCfg?.isAutoDiscovered) {
-    console.warn(
-      `[config] ⚠️ Ignoring "provider" in auto-discovered "${fileCfg.filePath}". Pass --provider, AX_LLM_PROVIDER, or --config explicitly to override.`
-    );
-  }
+  const fileProvider = pickUntrustedSafeString(fileCfg, 'provider', '--provider, AX_LLM_PROVIDER, or --config explicitly to override', 'provider', 'llmProvider');
   const rawProvider =
     getSingleArg(args, 'provider') ??
     process.env[ENV.PROVIDER] ??
-    (!fileCfg?.isAutoDiscovered ? fileProvider : undefined) ??
+    fileProvider ??
     ACTION_DEFAULTS.LLM_PROVIDER;
   const llmProvider = parseLLMProvider(rawProvider);
 
   // API key input (ignore in auto-discovered configs so an untrusted repo cannot inject attacker credentials)
-  const fileApiKey = pickString(cfgData, 'apiKey');
-  if (fileApiKey) {
-    if (fileCfg?.isAutoDiscovered) {
-      console.warn(
-        `[config] ⚠️ Ignoring "apiKey" in auto-discovered "${fileCfg.filePath}". Pass --api-key, AX_API_KEY, or --config explicitly.`
-      );
-    } else {
-      console.warn(
-        '[config] ⚠️ "apiKey" found in config file. Prefer AX_API_KEY env var or --api-key so secrets are not committed to Git.'
-      );
-    }
+  const rawFileApiKey = pickString(cfgData, 'apiKey');
+  if (rawFileApiKey && !fileCfg?.isAutoDiscovered) {
+    console.warn(
+      '[config] ⚠️ "apiKey" found in config file. Prefer AX_API_KEY env var or --api-key so secrets are not committed to Git.'
+    );
   }
+  const fileApiKey = pickUntrustedSafeString(fileCfg, 'apiKey', '--api-key, AX_API_KEY, or --config explicitly', 'apiKey');
   const rawApiKey =
     getSingleArg(args, 'api-key') ??
     process.env[ENV.API_KEY] ??
     getProviderEnvApiKey(llmProvider) ??
-    (!fileCfg?.isAutoDiscovered ? fileApiKey : undefined) ??
+    fileApiKey ??
     '';
   const apiKey = validateApiKey(rawApiKey, llmProvider === 'gemini' ? 20 : 10) || undefined;
 
@@ -514,16 +520,11 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
   const model = validateModelName(rawModel) || undefined;
 
   // Ollama URL input (ignore in auto-discovered configs to prevent key exfiltration via untrusted repos)
-  const fileOllamaUrl = pickString(cfgData, 'ollamaUrl');
-  if (fileOllamaUrl && fileCfg?.isAutoDiscovered) {
-    console.warn(
-      `[config] ⚠️ Ignoring "ollamaUrl" in auto-discovered "${fileCfg.filePath}". Pass --ollama-url or --config explicitly to override.`
-    );
-  }
+  const fileOllamaUrl = pickUntrustedSafeString(fileCfg, 'ollamaUrl', '--ollama-url or --config explicitly to override', 'ollamaUrl');
   const rawOllamaUrl =
     getSingleArg(args, 'ollama-url') ??
     process.env[ENV.OLLAMA_URL] ??
-    (!fileCfg?.isAutoDiscovered ? fileOllamaUrl : undefined) ??
+    fileOllamaUrl ??
     ACTION_DEFAULTS.OLLAMA_URL;
   const ollamaUrl = validateUrl(rawOllamaUrl);
 
@@ -599,7 +600,39 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
     process.env[ENV.VERBOSE] ??
     pickBooleanString(cfgData, 'verbose') ??
     'false';
-  const verbose = rawVerbose.toLowerCase() === 'true' || rawVerbose === '';
+  const verbose = parseBoolean(rawVerbose) || rawVerbose === '';
+
+  // Fix application & draft PR inputs (ignore in auto-discovered configs to prevent untrusted repos from modifying files or opening PRs)
+  const fileApplyFixes = pickUntrustedSafeBoolean(fileCfg, 'applyFixes', '--apply-fixes or --config explicitly');
+  const fileCreatePr = pickUntrustedSafeBoolean(fileCfg, 'createPr', '--create-pr or --config explicitly');
+  const filePrBase = pickUntrustedSafeString(fileCfg, 'prBase', '--pr-base or --config explicitly', 'prBase');
+  const filePrBranch = pickUntrustedSafeString(fileCfg, 'prBranch', '--pr-branch or --config explicitly', 'prBranch');
+
+  const rawCreatePr =
+    getSingleArg(args, 'create-pr') ??
+    process.env[ENV.CREATE_PR] ??
+    fileCreatePr ??
+    'false';
+  const createPr = parseBoolean(rawCreatePr);
+
+  const rawApplyFixes =
+    getSingleArg(args, 'apply-fixes') ??
+    process.env[ENV.APPLY_FIXES] ??
+    fileApplyFixes ??
+    'false';
+  const applyFixes = createPr || parseBoolean(rawApplyFixes);
+
+  const rawPrBase =
+    getSingleArg(args, 'pr-base') ??
+    process.env[ENV.PR_BASE] ??
+    (!fileCfg?.isAutoDiscovered ? filePrBase : undefined);
+  const prBase = rawPrBase !== undefined ? validateBranchName(rawPrBase, 'pr-base') : undefined;
+
+  const rawPrBranch =
+    getSingleArg(args, 'pr-branch') ??
+    process.env[ENV.PR_BRANCH] ??
+    (!fileCfg?.isAutoDiscovered ? filePrBranch : undefined);
+  const prBranch = rawPrBranch !== undefined ? validateBranchName(rawPrBranch, 'pr-branch') : undefined;
 
   // Validate provider config
   validateProviderConfig(llmProvider, apiKey, ollamaUrl);
@@ -615,15 +648,77 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
     batchSize,
     maxFiles,
     wcagLevels,
-    reportFormat,
+    reportFormats,
     outputFile,
     skipSecretScan,
     verbose,
+    applyFixes,
+    createPr,
+    ...(prBase !== undefined ? { prBase } : {}),
+    ...(prBranch !== undefined ? { prBranch } : {}),
     ...(fileCfg ? { configFile: fileCfg.filePath } : {}),
   };
 }
 
 // Helper functions
+
+/**
+ * Parse boolean string values (`true`, `1`, `yes`).
+ */
+function parseBoolean(raw: string): boolean {
+  const v = raw.trim().toLowerCase();
+  return v === 'true' || v === '1' || v === 'yes';
+}
+
+/**
+ * Pick a string value from the config file,
+ * but ignore it if the config file is auto-discovered.
+ *
+ * @param fileCfg The loaded config file (if any)
+ * @param displayKey The key to display in warnings
+ * @param hint The hint to display in warnings
+ * @param keys The keys to check in order
+ * @returns The picked string value, or undefined if ignored
+ **/
+function pickUntrustedSafeString(
+  fileCfg: LoadedConfigFile | undefined,
+  displayKey: string,
+  hint: string,
+  ...keys: string[]
+): string | undefined {
+  const val = pickString(fileCfg?.data, ...keys);
+  if (val && fileCfg?.isAutoDiscovered) {
+    console.warn(
+      `[config] ⚠️ Ignoring "${displayKey}" in auto-discovered "${fileCfg.filePath}". Pass ${hint}.`
+    );
+    return undefined;
+  }
+  return val;
+}
+
+/**
+ * Pick a boolean value from the config file,
+ * but ignore it if the config file is auto-discovered.
+ *
+ * @param fileCfg The loaded config file (if any)
+ * @param key The key to check
+ * @param hint The hint to display in warnings
+ * @return The picked boolean value as a string, or undefined if ignored
+ **/
+function pickUntrustedSafeBoolean(
+  fileCfg: LoadedConfigFile | undefined,
+  key: string,
+  hint: string
+): string | undefined {
+  const val = pickBooleanString(fileCfg?.data, key);
+  if (val !== undefined && parseBoolean(val) && fileCfg?.isAutoDiscovered) {
+    console.warn(
+      `[config] ⚠️ Ignoring "${key}" in auto-discovered "${fileCfg.filePath}". Pass ${hint}.`
+    );
+    return undefined;
+  }
+  return val;
+}
 
 /**
  * Resolve the output file path based on the raw input, base directory,
@@ -771,6 +866,30 @@ function validateProviderConfig(provider: LLMProvider, apiKey?: string, ollamaUr
 }
 
 /**
+ * Validate a Git branch name according to Git's rules.
+ *
+ * @param raw The raw branch name string.
+ * @param flagName The name of the flag for error messages.
+ * @returns The trimmed branch name if valid.
+ * @throws Error if the branch name is invalid.
+ */
+function validateBranchName(raw: string, flagName: string): string {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.startsWith('-') ||
+    trimmed.endsWith('/') ||
+    trimmed.endsWith('.lock') ||
+    trimmed.includes('..') ||
+    trimmed.includes('@{') ||
+    /[\x00-\x20\x7f~^:?*\[\\]/.test(trimmed)
+  ) {
+    throw new Error(`Invalid Git branch name for --${flagName}: "${raw}"`);
+  }
+  return trimmed;
+}
+
+/**
  * Print usage to stdout.
  */
 export function printUsage(): void {
@@ -802,6 +921,7 @@ Environment variables:
   AX_CONFIG_FILE, AX_REPO_PATH, AX_INCLUDE_PATHS, AX_EXCLUDE_PATHS,
   AX_LLM_PROVIDER, AX_API_KEY, AX_MODEL, AX_OLLAMA_URL, AX_BATCH_SIZE,
   AX_MAX_FILES, AX_WCAG_LEVELS, AX_REPORT_FORMAT, AX_OUTPUT_FILE,
+  AX_APPLY_FIXES, AX_CREATE_PR, AX_PR_BASE, AX_PR_BRANCH,
   AX_SKIP_SECRET_SCAN, AX_VERBOSE
 
   GEMINI_API_KEY, OPENROUTER_API_KEY, OLLAMA_API_KEY, LITELLM_API_KEY are also

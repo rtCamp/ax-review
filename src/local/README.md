@@ -31,6 +31,12 @@ npx ax-review \
   --provider litellm \
   --api-key $LITELLM_API_KEY
 
+# Apply AI-suggested fixes locally so you can review `git diff`
+npx ax-review --apply-fixes --provider litellm --api-key $LITELLM_API_KEY
+
+# Apply fixes, commit to a new branch, push, and open a Draft PR via `gh`
+npx ax-review --create-pr --provider litellm --api-key $LITELLM_API_KEY
+
 # Show all options
 npx ax-review --help
 ```
@@ -80,7 +86,12 @@ Instead of passing all flags on every run, create an `ax-review.json` (or `.ax-r
 
 Precedence: **CLI flags > Environment variables > Config file > Defaults**.
 
-*(For security, auto-discovered `ax-review.json` / `.ax-review.json` files ignore `provider`, `apiKey`, `ollamaUrl`, and `skipSecretScan` — pass those via CLI flags, environment variables, or an explicit `--config <file>`.)*
+*(For security, auto-discovered `ax-review.json` / `.ax-review.json` files ignore `provider`, `apiKey`, `ollamaUrl`, `skipSecretScan`, `applyFixes`, `createPr`, `prBase`, and `prBranch` — pass those via CLI flags, environment variables, or an explicit `--config <file>`.)*
+
+## Applying fixes & Draft PRs
+
+- **Local review (`--apply-fixes`):** Runs a targeted fix pass on files with findings, verifies each edit matches verbatim and uniquely before modifying the file, and leaves all edits uncommitted in your working tree so you can inspect `git diff`.
+- **Draft PR (`--create-pr`):** Implies `--apply-fixes`, verifies a clean Git working tree, `origin` remote, and authenticated `gh` CLI (`gh auth login`) up front, creates a new branch (`--pr-branch` or `ax-review/a11y-fixes-<timestamp>`), commits only the modified source files, pushes to `origin`, and opens a **Draft PR** via `gh pr create --draft`.
 
 ## Setting `AX_API_KEY`
 

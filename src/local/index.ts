@@ -13,6 +13,8 @@ import { setVerbose } from './core-shim';
 import { parseLocalConfig, printUsage } from './config';
 import { collectFiles } from './file-collector';
 import { runLocalAudit } from './orchestrator';
+import { applyAccessibilityFixes, type FixResult } from './fixer';
+import { verifyPrPrerequisites, createDraftPr, type DraftPrResult } from './pr';
 import { writeReport } from './reporter';
 import { createLLMClient, buildLLMConfig } from '../llm/index';
 import { filterByWcagLevels } from '../utils/formatting';
@@ -47,6 +49,11 @@ async function main(): Promise<void> {
   console.log(` WCAG levels: ${config.wcagLevels.join(', ')}`);
   console.log(` Format     : ${config.reportFormat}`);
   console.log(` Output     : ${config.outputFile}`);
+  if (config.createPr) {
+    console.log(` Fix mode   : apply-fixes + create draft PR via gh`);
+  } else if (config.applyFixes) {
+    console.log(` Fix mode   : apply-fixes (local review only)`);
+  }
   console.log('');
 
   // Step 1: Collect files
@@ -74,6 +81,18 @@ async function main(): Promise<void> {
     console.error('\n  No web files found matching the given criteria. Nothing to analyze.');
     console.error(' Tip: Use --include to specify file patterns, or check your --repo path.\n');
     process.exit(1);
+  }
+
+  if (config.createPr) {
+    try {
+      verifyPrPrerequisites(config.repoPath, {
+        prBase: config.prBase,
+        prBranch: config.prBranch,
+      });
+    } catch (err) {
+      console.error(`\n[ax-review] PR preflight failed: ${err instanceof Error ? err.message : String(err)}\n`);
+      process.exit(1);
+    }
   }
 
   // Step 2: Initialize LLM
@@ -106,15 +125,60 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const finishedAt = new Date();
-
-  // Step 4: Write report
-  console.log('> Writing report...');
-  const outputPaths = writeReport({ result, collection, config, startedAt, finishedAt });
-
-  // Step 5: Print summary to stdout
   const filteredIssues = filterByWcagLevels(result.issues, config.wcagLevels);
   const stats = calculateStats(filteredIssues);
+  const allowedFixFiles = new Set(collection.files.map(f => f.filename));
+
+  // Step 4: Optional fix generation & draft PR creation
+  let fixResult: FixResult | undefined;
+  let prResult: DraftPrResult | undefined;
+  let prError: unknown;
+
+  if (config.applyFixes && filteredIssues.length > 0 && result.successfulBatches > 0) {
+    console.log(`> Applying accessibility fixes across ${filteredIssues.length} issue(s)...`);
+    fixResult = await applyAccessibilityFixes(filteredIssues, llm, config, allowedFixFiles);
+
+    if (config.createPr) {
+      if (fixResult.modifiedFiles.length > 0) {
+        console.log('> Creating branch, committing fixes, and opening draft PR via gh...');
+        try {
+          prResult = createDraftPr(config.repoPath, fixResult, {
+            branchName: config.prBranch,
+            baseBranch: config.prBase,
+            provider: config.llmProvider,
+            model: config.model,
+          });
+        } catch (err) {
+          prError = err;
+        }
+      } else {
+        console.warn('[pr] ⚠️  No files were modified by automatic fixes; skipping draft PR creation.');
+      }
+    }
+  } else if (config.applyFixes && filteredIssues.length === 0 && result.successfulBatches > 0) {
+    console.log('> No accessibility issues to fix.');
+  }
+
+  const finishedAt = new Date();
+
+  // Step 5: Write report
+  console.log('> Writing report...');
+  const outputPaths = writeReport({
+    result,
+    collection,
+    config,
+    startedAt,
+    finishedAt,
+    ...(fixResult ? { fixResult } : {}),
+    ...(prResult ? { prResult } : {}),
+  });
+
+  if (prError) {
+    console.error(`\n[ax-review] ${prError instanceof Error ? prError.message : String(prError)}\n`);
+    process.exit(1);
+  }
+
+  // Step 6: Print summary to stdout
   const durationMs = finishedAt.getTime() - startedAt.getTime();
   const llmUsage = getLLMUsage();
 
@@ -145,6 +209,28 @@ async function main(): Promise<void> {
     console.log('');
   }
 
+  if (fixResult) {
+    console.log('──────── Fix Summary ───────────────');
+    console.log(` Files modified : ${fixResult.modifiedFiles.length}`);
+    console.log(` Fixes applied  : ${fixResult.appliedFixes.length}`);
+    console.log(` Fixes skipped  : ${fixResult.skippedFixes.length}`);
+    if (fixResult.failedFiles.length > 0) {
+      console.log(` Files failed   : ${fixResult.failedFiles.length}`);
+    }
+    if (fixResult.modifiedFiles.length > 0 && !prResult?.created) {
+      console.log(' Review local edits with: git diff');
+    }
+    console.log('────────────────────────────────────\n');
+  }
+
+  if (prResult?.created) {
+    console.log('──────── Draft PR Summary ──────────');
+    console.log(` Branch  : ${prResult.branch}`);
+    console.log(` Commit  : ${prResult.commitSha}`);
+    console.log(` Draft PR: ${prResult.prUrl}`);
+    console.log('────────────────────────────────────\n');
+  }
+
   if (result.failedBatches.length > 0) {
     console.warn(` ⚠️  ${result.failedBatches.length} batch(es) failed. Some files may not have been analyzed.`);
   }
@@ -154,7 +240,11 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  if (stats.violations > 0) {
+  const hasRemainingUnfixed =
+    fixResult !== undefined &&
+    (fixResult.appliedFixes.length === 0 || fixResult.skippedFixes.length > 0 || fixResult.failedFiles.length > 0);
+
+  if (stats.violations > 0 && (!fixResult || hasRemainingUnfixed)) {
     process.exit(2);
   }
 }

@@ -22,11 +22,11 @@ npm install -g git+https://github.com/rtCamp/ax-review.git
 # Audit the current directory
 npx ax-review --provider litellm --api-key $LITELLM_API_KEY
 
-# Target specific directories, exclude others, and write both Markdown & JSON reports
+# Target specific directories, exclude others, and write Markdown, JSON & HTML reports
 npx ax-review \
   --include src/ \
   --exclude tests/ vendor/ \
-  --format both \
+  --format md html \
   --output reports/ \
   --provider litellm \
   --api-key $LITELLM_API_KEY
@@ -58,8 +58,12 @@ npx ax-review --help
 | `--batch-size <n>` | `AX_BATCH_SIZE` | `20` | Files per LLM batch |
 | `--max-files <n>` | `AX_MAX_FILES` | `0` (unlimited) | Cap on files analyzed (`0` scans all matching files; note the GitHub Action defaults to `100` — use `--include` or `--max-files` on large repos) |
 | `--wcag-levels <A,AA,AAA>` | `AX_WCAG_LEVELS` | `A,AA,AAA` | Filter by WCAG level |
-| `--format <md\|json\|both>` | `AX_REPORT_FORMAT` | `md` | Report format (`md`, `json`, or `both`) |
-| `--output <file\|dir>` | `AX_OUTPUT_FILE` | `a11y-report.md` (`.json` for `--format json`) | Report file or directory path |
+| `--format <fmt...>` | `AX_REPORT_FORMAT` | `md` | One or more formats: `md`, `json`, `html` (space/comma separated), or `all` (`md,json,html`) |
+| `--output <file\|dir>` | `AX_OUTPUT_FILE` | `a11y-report.md` (`.json`/`.html`) | Report file or directory path |
+| `--apply-fixes` | `AX_APPLY_FIXES` | `false` | Apply AI-generated fixes to local files for review (`git diff`), without committing |
+| `--create-pr` | `AX_CREATE_PR` | `false` | Apply fixes, commit on a new branch, push to `origin`, and open a Draft PR via `gh` |
+| `--pr-base <branch>` | `AX_PR_BASE` | repo default branch | Target base branch for `--create-pr` |
+| `--pr-branch <name>` | `AX_PR_BRANCH` | `ax-review/a11y-fixes-<timestamp>` | Branch name created for `--create-pr` |
 | `--skip-secret-scan` | `AX_SKIP_SECRET_SCAN` | `false` | Skip Gitleaks |
 | `--verbose` | `AX_VERBOSE` | `false` | Detailed progress |
 
@@ -77,7 +81,7 @@ Instead of passing all flags on every run, create an `ax-review.json` (or `.ax-r
   "wcagLevels": ["A", "AA"],
   "batchSize": 20,
   "maxFiles": 0,
-  "format": "md",
+  "format": ["md", "html"],
   "output": "a11y-report.md",
   "skipSecretScan": false,
   "verbose": false
@@ -117,14 +121,11 @@ Precedence: **CLI flags > Environment variables > Config file > Defaults**.
 
 ## Report format
 
-The output Markdown file (`--format md` or `both`) contains:
+- **Markdown (`md`):** collapsible `<details>` blocks per issue, Run Summary, Severity/WCAG tables, and Processing Warnings.
+- **JSON (`json`):** structured run metadata, file/batch counts, LLM token `usage`, `summary`, `issues`, and `failedBatches`.
+- **HTML (`html`):** self-contained, offline-ready page with summary cards, WCAG breakdown table, and collapsible `<details>` issue cards for direct browser viewing.
 
-1. **Run Summary** — repo path, provider, files discovered/analyzed/skipped, batch stats, duration
-2. **Results** — total issues, severity breakdown table, WCAG level breakdown
-3. **Issues** — grouped by severity, then by file; each issue is a collapsible `<details>` block showing title, WCAG ref, severity, confidence, description, impact, and an exact code fix
-4. **Processing Warnings** — if any batches failed, lists them with error messages and affected files
-
-With `--format json` (or `both`), the JSON output includes run metadata, file/batch counts, LLM token `usage`, `summary`, `issues`, and `failedBatches`.
+Multiple formats can be requested together from the CLI (`--format md html` or `--format md,html` or `--format all`), environment (`AX_REPORT_FORMAT=md,html`), or `ax-review.json` (`"format": ["md", "html"]`).
 
 ## Exit codes
 
@@ -142,7 +143,7 @@ With `--format json` (or `both`), the JSON output includes run metadata, file/ba
 | Input | Git diff patches | Full file content |
 | Scope | Changed lines only | Entire codebase |
 | LLM prompt | "Regression focus" | "Full audit" |
-| Output | GitHub PR comments / Check Runs | Markdown / JSON file |
+| Output | GitHub PR comments / Check Runs | Markdown / JSON / HTML file(s) |
 | File selection | PR-changed files | FS walk + include/exclude globs |
 | Secret scan | ✅ Gitleaks | ✅ Gitleaks (optional) |
 
@@ -159,7 +160,9 @@ With `--format json` (or `both`), the JSON output includes run metadata, file/ba
 | [`file-collector.ts`](./file-collector.ts) | Walks the repo FS, applies include/exclude filters, reads files |
 | [`prompt.ts`](./prompt.ts) | Whole-file audit system prompt + user prompt builder |
 | [`orchestrator.ts`](./orchestrator.ts) | Pipeline: secret scan -> batch -> LLM |
-| [`reporter.ts`](./reporter.ts) | Writes the Markdown and/or JSON report files |
+| [`fixer.ts`](./fixer.ts) | Generates and safely applies verified search-and-replace fixes locally |
+| [`pr.ts`](./pr.ts) | Validates git/`gh` state, commits fixes, pushes branch, opens Draft PR |
+| [`reporter.ts`](./reporter.ts) | Writes the Markdown, JSON, and/or HTML report files |
 | [`core-shim.ts`](./core-shim.ts) | Patches `@actions/core` -> plain `console.*` for local execution & bundling |
 
 ### Architecture
@@ -180,7 +183,9 @@ npx tsx src/local/index.ts
          │        ├─ createBatches()       - reused from utils/batching.ts
          │        └─ llm.analyze() x N     - reused LLMClient interface
          │
-         └─ 5. writeReport()               - Markdown / JSON file output
+         ├─ 5. writeReport()               - Markdown / JSON / HTML file output
+         │
+         └─ 6. (optional) applyAccessibilityFixes() / createDraftPr()
 ```
 
 ### Running from source (dev repo)

@@ -13,7 +13,7 @@ import type { LLMProvider, WcagLevel } from '../types';
 import { LLM_LIMITS, ACTION_DEFAULTS } from '../constants';
 import { validateApiKey, validateModelName, validateUrl } from '../utils/validation';
 
-export type ReportFormat = 'md' | 'json' | 'both';
+export type ReportFormat = 'md' | 'json' | 'html';
 
 export interface LocalAuditConfig {
   /** Absolute path to the repository root to audit */
@@ -52,8 +52,8 @@ export interface LocalAuditConfig {
   /** WCAG conformance levels to report */
   wcagLevels: WcagLevel[];
 
-  /** Output report format */
-  reportFormat: ReportFormat;
+  /** Output report formats (one or more of 'md', 'json', 'html') */
+  reportFormats: ReportFormat[];
 
   /** Output report file path (absolute or relative to cwd) */
   outputFile: string;
@@ -554,19 +554,24 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
   const wcagLevels = parseWcagLevels(rawWcag);
 
   // Report format input
-  const rawFormat =
-    getSingleArg(args, 'format') ??
-    process.env[ENV.REPORT_FORMAT] ??
-    pickString(cfgData, 'format', 'reportFormat') ??
-    'md';
-  const reportFormat = parseReportFormat(rawFormat);
+  const cliFormat =
+    Array.isArray(args['format']) ? args['format'] :
+      typeof args['format'] === 'string' ? [args['format']] : undefined;
+  const envFormat = process.env[ENV.REPORT_FORMAT];
+  const rawFormatTokens =
+    cliFormat ??
+    (envFormat !== undefined ? splitList(envFormat) : undefined) ??
+    pickStringArray(cfgData, 'format', 'reportFormat', 'formats', 'reportFormats') ??
+    ['md'];
+  const reportFormats = parseReportFormats(rawFormatTokens);
 
   // Output file input
   const cliOrEnvOutput =
     getSingleArg(args, 'output') ??
     process.env[ENV.OUTPUT_FILE];
   const fileOutput = pickString(cfgData, 'output', 'outputFile');
-  const defaultOutputName = reportFormat === 'json' ? 'a11y-report.json' : 'a11y-report.md';
+  const singleExt = reportFormats.length === 1 ? reportFormats[0]! : 'md';
+  const defaultOutputName = `a11y-report.${singleExt}`;
   let outputFile = path.resolve(defaultOutputName);
   if (cliOrEnvOutput) {
     outputFile = resolveOutputFile(cliOrEnvOutput, process.cwd(), defaultOutputName);
@@ -580,19 +585,23 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
     outputFile = resolvedOutput;
   }
 
-  // Skip secret scan input (ignore in auto-discovered configs to prevent untrusted repos from disabling Gitleaks)
-  const fileSkipScan = pickBooleanString(cfgData, 'skipSecretScan');
-  if (fileSkipScan === 'true' && fileCfg?.isAutoDiscovered) {
-    console.warn(
-      `[config] ⚠️ Ignoring "skipSecretScan" in auto-discovered "${fileCfg.filePath}". Pass --skip-secret-scan or --config explicitly to disable.`
-    );
+  if (reportFormats.length === 1 && /\.(md|json|html)$/i.test(outputFile)) {
+    const expectedExt = `.${reportFormats[0]!}`;
+    if (!outputFile.toLowerCase().endsWith(expectedExt)) {
+      const adjusted = outputFile.replace(/\.(md|json|html)$/i, expectedExt);
+      console.warn(`[config] ⚠️  Output extension does not match --format ${reportFormats[0]}; writing to "${adjusted}".`);
+      outputFile = adjusted;
+    }
   }
+
+  // Skip secret scan input (ignore in auto-discovered configs to prevent untrusted repos from disabling Gitleaks)
+  const fileSkipScan = pickUntrustedSafeBoolean(fileCfg, 'skipSecretScan', '--skip-secret-scan or --config explicitly to disable');
   const rawSkipScan =
     getSingleArg(args, 'skip-secret-scan') ??
     process.env[ENV.SKIP_SECRET_SCAN] ??
-    (!fileCfg?.isAutoDiscovered ? fileSkipScan : undefined) ??
+    fileSkipScan ??
     'false';
-  const skipSecretScan = rawSkipScan.toLowerCase() === 'true';
+  const skipSecretScan = parseBoolean(rawSkipScan);
 
   // Verbose input
   const rawVerbose =
@@ -739,17 +748,42 @@ function resolveOutputFile(rawOutput: string, baseDir: string, defaultOutputName
 }
 
 /**
- * Parse and validate the report format string.
+ * Parse and validate one or more report format tokens (`md`, `json`, `html`, `all`).
  *
- * @param value The report format string to parse.
- * @returns The validated ReportFormat.
- * @throws Error if the format is invalid.
+ * @param values Raw format tokens (each token may itself be comma-separated).
+ * @returns Deduplicated array of validated ReportFormat values.
+ * @throws Error if any format token is invalid or the result is empty.
  */
-function parseReportFormat(value: string): ReportFormat {
-  const v = value.toLowerCase().trim();
-  if (v === 'md' || v === 'markdown') return 'md';
-  if (v === 'json' || v === 'both') return v;
-  throw new Error(`Invalid --format "${value}". Must be one of: md, json, both`);
+function parseReportFormats(values: string[]): ReportFormat[] {
+  const tokens = values.flatMap(v => splitList(v));
+  const formats: ReportFormat[] = [];
+
+  const add = (fmt: ReportFormat) => {
+    if (!formats.includes(fmt)) formats.push(fmt);
+  };
+
+  for (const raw of tokens) {
+    const v = raw.toLowerCase().trim();
+    if (v === 'md' || v === 'markdown') {
+      add('md');
+    } else if (v === 'json' || v === 'html') {
+      add(v);
+    } else if (v === 'all') {
+      add('md');
+      add('json');
+      add('html');
+    } else {
+      throw new Error(
+        `Invalid --format "${raw}". Must be one or more of: md, json, html, or all`
+      );
+    }
+  }
+
+  if (formats.length === 0) {
+    return ['md'];
+  }
+
+  return formats;
 }
 
 /**
@@ -912,8 +946,12 @@ Options:
   --batch-size <n>         Files per LLM batch (default: 20)
   --max-files <n>          Max files to analyze, 0 = unlimited (default: 0; Action defaults to 100)
   --wcag-levels <A,AA,AAA> WCAG levels to report (default: A,AA,AAA)
-  --format <md|json|both>  Output report format (default: md)
-  --output <file|dir>      Report output file or directory (default: a11y-report.md or .json)
+  --format <fmt...>        Output format(s): md, json, html, or all (default: md; space or comma separated)
+  --output <file|dir>      Report output file or directory (default: a11y-report.md/.json/.html)
+  --apply-fixes            Apply AI-generated fixes to local files for review (no commit/push)
+  --create-pr              Apply fixes, commit on a new branch, and open a draft PR via gh
+  --pr-base <branch>       Target base branch for --create-pr (default: repo default branch)
+  --pr-branch <name>       Branch name for --create-pr (default: ax-review/a11y-fixes-<timestamp>)
   --skip-secret-scan       Skip Gitleaks secret detection
   --verbose                Print detailed progress
 

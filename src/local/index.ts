@@ -47,7 +47,7 @@ async function main(): Promise<void> {
   console.log(` Repository : ${config.repoPath}`);
   console.log(` Provider   : ${config.llmProvider}${config.model ? ` / ${config.model}` : ''}`);
   console.log(` WCAG levels: ${config.wcagLevels.join(', ')}`);
-  console.log(` Format     : ${config.reportFormat}`);
+  console.log(` Format(s)  : ${config.reportFormats.join(', ')}`);
   console.log(` Output     : ${config.outputFile}`);
   if (config.createPr) {
     console.log(` Fix mode   : apply-fixes + create draft PR via gh`);
@@ -56,14 +56,23 @@ async function main(): Promise<void> {
   }
   console.log('');
 
-  // Step 1: Collect files
+  // Step 1: Collect files (ignoring the target report outputs so generated HTML/MD reports aren't audited on re-runs)
   console.log('> Collecting files...');
+  const outputBase = config.outputFile.replace(/\.(md|json|html)$/i, '');
+  const ignoredReportFiles = [
+    config.outputFile,
+    `${outputBase}.md`,
+    `${outputBase}.json`,
+    `${outputBase}.html`,
+  ];
+
   const collection = collectFiles({
     repoPath: config.repoPath,
     includePaths: config.includePaths,
     excludePaths: config.excludePaths,
     maxFiles: config.maxFiles,
     verbose: config.verbose,
+    ignoreFiles: ignoredReportFiles,
   });
 
   const totalSkipped =

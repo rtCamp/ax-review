@@ -14,7 +14,7 @@ npm install git+https://github.com/rtCamp/ax-review.git
 npm install -g git+https://github.com/rtCamp/ax-review.git
 ```
 
-*(Pin a specific CLI release tag by appending `#cli-v1.0.0` to the Git URL, or run once without installing using `npx --yes git+https://github.com/rtCamp/ax-review.git`.)*
+*(Pin a specific CLI release tag by appending `#cli-v1.1.0` to the Git URL, or run once without installing using `npx --yes git+https://github.com/rtCamp/ax-review.git`.)*
 
 ### Run
 

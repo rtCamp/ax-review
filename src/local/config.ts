@@ -554,9 +554,7 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
   const wcagLevels = parseWcagLevels(rawWcag);
 
   // Report format input
-  const cliFormat =
-    Array.isArray(args['format']) ? args['format'] :
-      typeof args['format'] === 'string' ? [args['format']] : undefined;
+  const cliFormat = getMultiArg(args, 'format');
   const envFormat = process.env[ENV.REPORT_FORMAT];
   const rawFormatTokens =
     cliFormat ??
@@ -585,12 +583,16 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
     outputFile = resolvedOutput;
   }
 
-  if (reportFormats.length === 1 && /\.(md|json|html)$/i.test(outputFile)) {
+  const hasExplicitOutput = Boolean(cliOrEnvOutput || (fileOutput && fileCfg));
+  const extMatch = outputFile.match(/\.(md|json|html)$/i);
+  if (hasExplicitOutput && reportFormats.length === 1 && extMatch) {
     const expectedExt = `.${reportFormats[0]!}`;
-    if (!outputFile.toLowerCase().endsWith(expectedExt)) {
-      const adjusted = outputFile.replace(/\.(md|json|html)$/i, expectedExt);
-      console.warn(`[config] ⚠️  Output extension does not match --format ${reportFormats[0]}; writing to "${adjusted}".`);
-      outputFile = adjusted;
+    const actualExt = extMatch[0].toLowerCase();
+    if (actualExt !== expectedExt) {
+      throw new Error(
+        `Output path "${outputFile}" has extension "${actualExt}" which conflicts with --format ${reportFormats[0]}. ` +
+        `Use "${expectedExt}" or pass a directory path.`
+      );
     }
   }
 
@@ -634,13 +636,13 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
   const rawPrBase =
     getSingleArg(args, 'pr-base') ??
     process.env[ENV.PR_BASE] ??
-    (!fileCfg?.isAutoDiscovered ? filePrBase : undefined);
+    filePrBase;
   const prBase = rawPrBase !== undefined ? validateBranchName(rawPrBase, 'pr-base') : undefined;
 
   const rawPrBranch =
     getSingleArg(args, 'pr-branch') ??
     process.env[ENV.PR_BRANCH] ??
-    (!fileCfg?.isAutoDiscovered ? filePrBranch : undefined);
+    filePrBranch;
   const prBranch = rawPrBranch !== undefined ? validateBranchName(rawPrBranch, 'pr-branch') : undefined;
 
   // Validate provider config

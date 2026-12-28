@@ -277,6 +277,22 @@ export function verifyPrPrerequisites(
         throw err;
       }
     }
+  } else {
+    try {
+      const originHeadRef = runCommand('git', ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'], repoPath);
+      const defaultBranch = originHeadRef.replace(/^refs\/remotes\/origin\//, '');
+      const aheadCount = runCommand('git', ['rev-list', '--count', `${originHeadRef}..HEAD`], repoPath);
+      if (Number(aheadCount) > 0) {
+        throw new Error(
+          `Current HEAD has ${aheadCount} commit(s) ahead of default branch "origin/${defaultBranch}". ` +
+          `Checkout "${defaultBranch}" or pass --pr-base explicitly before running --create-pr so unrelated commits are not included.`
+        );
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('commit(s) ahead of')) {
+        throw err;
+      }
+    }
   }
 
   if (prBranch) {
@@ -310,6 +326,45 @@ export function verifyPrPrerequisites(
 }
 
 /**
+ * Check if a Git reference (branch or tag) exists in the repository.
+ *
+ * @param repoPath - Path to the local Git repository
+ * @param fullRef - Full Git reference (e.g., "refs/heads/branch-name")
+ * @returns True if the reference exists, false otherwise
+ */
+function refExists(repoPath: string, fullRef: string): boolean {
+  try {
+    runCommand('git', ['show-ref', '--verify', '--quiet', fullRef], repoPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve an available branch name for the draft PR,
+ * avoiding conflicts with existing branches.
+ *
+ * @param repoPath - Path to the local Git repository
+ * @param requested - Optional requested branch name
+ * @returns Available branch name (requested or generated)
+ */
+function resolveAvailableBranchName(repoPath: string, requested?: string): string {
+  if (requested) return requested;
+  const base = buildDefaultBranchName();
+  if (!refExists(repoPath, `refs/heads/${base}`) && !refExists(repoPath, `refs/remotes/origin/${base}`)) {
+    return base;
+  }
+  for (let suffix = 2; suffix < 1000; suffix++) {
+    const candidate = `${base}-${suffix}`;
+    if (!refExists(repoPath, `refs/heads/${candidate}`) && !refExists(repoPath, `refs/remotes/origin/${candidate}`)) {
+      return candidate;
+    }
+  }
+  return `${base}-${Date.now()}`;
+}
+
+/**
  * Create a new branch, commit only the modified files, push to `origin`,
  * and open a draft Pull Request using `gh pr create --draft`.
  *
@@ -332,7 +387,7 @@ export function createDraftPr(
     };
   }
 
-  const branchName = options.branchName ?? buildDefaultBranchName();
+  const branchName = resolveAvailableBranchName(repoPath, options.branchName);
   const abbrevHead = runCommand('git', ['rev-parse', '--abbrev-ref', 'HEAD'], repoPath);
   const originalRef = abbrevHead === 'HEAD'
     ? runCommand('git', ['rev-parse', 'HEAD'], repoPath)
@@ -394,8 +449,11 @@ export function createDraftPr(
       fs.rmSync(bodyDir, { recursive: true, force: true });
     }
 
-    const lines = ghOutput.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-    const prUrl = lines[lines.length - 1];
+    const prUrlMatch = ghOutput.match(/https?:\/\/\S+\/pull\/\d+/i);
+    if (!prUrlMatch) {
+      throw new Error(`gh pr create did not return a valid pull request URL. Output: ${ghOutput || '(empty)'}`);
+    }
+    const prUrl = prUrlMatch[0];
 
     try {
       runCommand('git', ['checkout', originalRef], repoPath);
@@ -413,30 +471,40 @@ export function createDraftPr(
   } catch (err) {
     const reason = formatExecError(err);
 
+    const restoreOriginalRef = () => {
+      try {
+        runCommand('git', ['checkout', originalRef], repoPath);
+      } catch {
+        // Best-effort restore
+      }
+    };
+
     if (pushed) {
+      restoreOriginalRef();
       throw new Error(
         `Branch "${branchName}" was pushed to origin, but creating the draft PR with gh failed: ${reason}`
       );
     }
 
     if (committed) {
+      restoreOriginalRef();
       throw new Error(
         `Fixes were committed on local branch "${branchName}", but pushing to origin failed: ${reason}\n` +
         `Retry manually with: git push -u origin ${branchName}`
       );
     }
 
-    if (branchCreated) {
-      try {
-        if (staged) {
-          runCommand('git', ['--literal-pathspecs', 'reset', '-q', 'HEAD', '--', ...fixResult.modifiedFiles], repoPath);
-        }
-        runCommand('git', ['--literal-pathspecs', 'checkout', '--', ...fixResult.modifiedFiles], repoPath);
-        runCommand('git', ['checkout', originalRef], repoPath);
-        runCommand('git', ['branch', '-D', branchName], repoPath);
-      } catch {
-        // Best-effort rollback
+    try {
+      if (staged) {
+        runCommand('git', ['--literal-pathspecs', 'reset', '-q', 'HEAD', '--', ...fixResult.modifiedFiles], repoPath);
       }
+      runCommand('git', ['--literal-pathspecs', 'checkout', '--', ...fixResult.modifiedFiles], repoPath);
+      if (branchCreated) {
+        restoreOriginalRef();
+        runCommand('git', ['branch', '-D', branchName], repoPath);
+      }
+    } catch {
+      // Best-effort rollback
     }
 
     throw new Error(`Failed to create draft PR: ${reason}`);

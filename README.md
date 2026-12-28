@@ -83,7 +83,7 @@ This complements PR diff analysis by validating the fully rendered deployed expe
 
 ### Local Repo Audit (CLI Mode)
 
-You can also run the LLM accessibility audit locally against an entire repository (with `--include` / `--exclude` paths, optional `ax-review.json` config, and no GitHub involvement), outputting a collapsible Markdown report, JSON report, or both (`--format md|json|both`):
+You can also run the LLM accessibility audit locally against an entire repository (with `--include` / `--exclude` paths, optional `ax-review.json` config, and no GitHub involvement), outputting Markdown, JSON, and/or HTML reports (`--format md html`, `--format json`, `--format all`):
 
 ```bash
 # Install locally in your project (recommended; add -D to save as devDependency)
@@ -98,7 +98,7 @@ ax-review --provider litellm --api-key $LITELLM_API_KEY
 npx --yes git+https://github.com/rtCamp/ax-review.git --provider litellm --api-key $LITELLM_API_KEY
 ```
 
-*(Pin a specific CLI release tag by appending `#cli-v1.0.0` to the Git URL.)*
+*(Pin a specific CLI release tag by appending `#cli-v1.1.0` to the Git URL.)*
 
 See [src/local/README.md](src/local/README.md) for all CLI options, config file setup, environment variables, and development/build instructions.
 

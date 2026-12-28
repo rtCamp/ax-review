@@ -178,6 +178,8 @@ export interface CollectFilesOptions {
   excludePaths: string[];
   maxFiles: number;
   verbose?: boolean;
+  /** Paths (absolute or repo-relative) to exclude, e.g. generated audit reports */
+  ignoreFiles?: string[];
 }
 
 export interface CollectionResult {
@@ -198,21 +200,30 @@ export interface CollectionResult {
  * @returns CollectionResult containing the filtered files and statistics
  */
 export function collectFiles(opts: CollectFilesOptions): CollectionResult {
-  const { repoPath, includePaths, excludePaths, maxFiles, verbose } = opts;
+  const { repoPath, includePaths, excludePaths, maxFiles, verbose, ignoreFiles = [] } = opts;
+
+  const ignoredRelSet = new Set(
+    ignoreFiles
+      .map(p => (path.isAbsolute(p) ? path.relative(repoPath, p) : p).replace(/\\/g, '/').replace(/^\.\//, ''))
+      .filter(p => p && !p.startsWith('..'))
+  );
 
   // Walk the directory tree
   const allPaths: string[] = [];
   walkDir(repoPath, repoPath, allPaths);
-  const totalDiscovered = allPaths.length;
+  const discoveredEntries = allPaths
+    .map(abs => ({
+      abs,
+      rel: path.relative(repoPath, abs).replace(/\\/g, '/'),
+    }))
+    .filter(f => !ignoredRelSet.has(f.rel));
+  const totalDiscovered = discoveredEntries.length;
 
   if (verbose) {
     console.log(`[collector] Discovered ${totalDiscovered} files under ${repoPath}`);
   }
 
-  const withRelative = allPaths.map(abs => ({
-    abs,
-    rel: path.relative(repoPath, abs).replace(/\\/g, '/'),
-  }));
+  const withRelative = discoveredEntries;
 
   // Apply inclusion/exclusion filters
   const afterInclude = includePaths.length > 0
@@ -266,7 +277,7 @@ export function collectFiles(opts: CollectFilesOptions): CollectionResult {
         continue;
       }
       const content = fs.readFileSync(abs, 'utf-8');
-      const lines = content === '' ? [] : content.replace(/\r?\n$/, '').split('\n');
+      const lines = content === '' ? [] : content.replace(/\r?\n$/, '').split(/\r?\n/);
       const patchContent = lines
         .map(line => `+${line}`)
         .join('\n');

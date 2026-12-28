@@ -251,7 +251,9 @@ async function main(): Promise<void> {
 
   const hasRemainingUnfixed =
     fixResult !== undefined &&
-    (fixResult.appliedFixes.length === 0 || fixResult.skippedFixes.length > 0 || fixResult.failedFiles.length > 0);
+    (fixResult.appliedFixes.length < filteredIssues.length ||
+      fixResult.skippedFixes.length > 0 ||
+      fixResult.failedFiles.length > 0);
 
   if (stats.violations > 0 && (!fixResult || hasRemainingUnfixed)) {
     process.exit(2);

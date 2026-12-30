@@ -11,7 +11,8 @@
 import { setVerbose } from './core-shim';
 
 import { parseLocalConfig, printUsage } from './config';
-import { collectFiles } from './file-collector';
+import { collectFiles, type CollectionResult } from './file-collector';
+import { collectChangedFiles } from './diff-collector';
 import { runLocalAudit } from './orchestrator';
 import { applyAccessibilityFixes, type FixResult } from './fixer';
 import { verifyPrPrerequisites, createDraftPr, type DraftPrResult } from './pr';
@@ -45,6 +46,9 @@ async function main(): Promise<void> {
     console.log(` Config     : ${config.configFile}`);
   }
   console.log(` Repository : ${config.repoPath}`);
+  if (config.baseRef) {
+    console.log(` Changes vs : ${config.baseRef}`);
+  }
   console.log(` Provider   : ${config.llmProvider}${config.model ? ` / ${config.model}` : ''}`);
   console.log(` WCAG levels: ${config.wcagLevels.join(', ')}`);
   console.log(` Format(s)  : ${config.reportFormats.join(', ')}`);
@@ -66,14 +70,25 @@ async function main(): Promise<void> {
     `${outputBase}.html`,
   ];
 
-  const collection = collectFiles({
+  const collectOptions = {
     repoPath: config.repoPath,
     includePaths: config.includePaths,
     excludePaths: config.excludePaths,
     maxFiles: config.maxFiles,
     verbose: config.verbose,
     ignoreFiles: ignoredReportFiles,
-  });
+  };
+  let collection: CollectionResult;
+  if (config.baseRef) {
+    try {
+      collection = collectChangedFiles({ ...collectOptions, baseRef: config.baseRef });
+    } catch (err) {
+      console.error(`\n[ax-review] ${err instanceof Error ? err.message : String(err)}\n`);
+      process.exit(1);
+    }
+  } else {
+    collection = collectFiles(collectOptions);
+  }
 
   const totalSkipped =
     collection.skippedByInclude +
@@ -85,6 +100,20 @@ async function main(): Promise<void> {
     `  Found ${collection.files.length} files to analyze ` +
     `(${collection.totalDiscovered} discovered, ${totalSkipped} skipped)`
   );
+
+  if (collection.files.length === 0 && collection.diffBase) {
+    const now = new Date();
+    const paths = writeReport({
+      result: { issues: [], failedBatches: [], totalBatches: 0, successfulBatches: 0 },
+      collection,
+      config,
+      startedAt,
+      finishedAt: now,
+    });
+    console.log(`\n No web files changed since ${config.baseRef}. Nothing to review.`);
+    console.log(` Report written to: ${paths.join(', ')}\n`);
+    return;
+  }
 
   if (collection.files.length === 0) {
     console.error('\n  No web files found matching the given criteria. Nothing to analyze.');

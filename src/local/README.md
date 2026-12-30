@@ -31,6 +31,9 @@ npx ax-review \
   --provider litellm \
   --api-key $LITELLM_API_KEY
 
+# Review only your branch's changes before opening a PR
+npx ax-review --base origin/main --provider litellm --api-key $LITELLM_API_KEY
+
 # Apply AI-suggested fixes locally so you can review `git diff`
 npx ax-review --apply-fixes --provider litellm --api-key $LITELLM_API_KEY
 
@@ -49,6 +52,7 @@ npx ax-review --help
 |------|---------|---------|-------------|
 | `--config <file>` | `AX_CONFIG_FILE` | `ax-review.json` / `.ax-review.json` if present | JSON config file path |
 | `--repo <path>` | `AX_REPO_PATH` | `cwd` | Root of repository to audit |
+| `--base <ref>` | `AX_BASE_REF` | _(whole files)_ | Review only changes since this Git ref (see [Reviewing a branch before a PR](#reviewing-a-branch-before-a-pr)) |
 | `--include <glob> ...` | `AX_INCLUDE_PATHS` | _(all web files)_ | Glob patterns or directory prefixes (`src/`) to include (repeatable) |
 | `--exclude <glob> ...` | `AX_EXCLUDE_PATHS` | _(none)_ | Glob patterns or directory prefixes (`tests/`) to exclude (repeatable) |
 | `--provider <name>` | `AX_LLM_PROVIDER` | `gemini` | `gemini` \| `ollama` \| `openrouter` \| `litellm` |
@@ -92,6 +96,17 @@ Precedence: **CLI flags > Environment variables > Config file > Defaults**.
 
 *(For security, auto-discovered `ax-review.json` / `.ax-review.json` files ignore `provider`, `apiKey`, `ollamaUrl`, `skipSecretScan`, `applyFixes`, `createPr`, `prBase`, and `prBranch` — pass those via CLI flags, environment variables, or an explicit `--config <file>`.)*
 
+## Reviewing a branch before a PR
+
+`--base <ref>` reviews what a PR into `<ref>` would contain, so findings can be fixed before the PR opens:
+
+- **Same review as the Action:** uses the Action's prompt, patch format and file filters. Pass the same `--model`, `--batch-size`, `--max-files`, `--wcag-levels` and `--exclude` values as your workflow. Findings can still vary between runs because the reviewer is an LLM.
+- **Includes unfinished work:** staged, unstaged and untracked files are reviewed. Gitignored files are not. Your Git index is not changed.
+- **Compares from the merge base:** commits added to `<ref>` after you branched are ignored. Run `git fetch` first so the ref is current.
+- **Nothing to review is a pass:** if no web files changed, it writes an empty report and exits `0`.
+
+The JSON report records the comparison as `base: { ref, mergeBase }`, or `null` for a whole-file audit.
+
 ## Applying fixes & Draft PRs
 
 - **Local review (`--apply-fixes`):** Runs a targeted fix pass on files with findings, verifies each edit matches verbatim and uniquely before modifying the file, and leaves all edits uncommitted in your working tree so you can inspect `git diff`.
@@ -131,11 +146,13 @@ Multiple formats can be requested together from the CLI (`--format md html` or `
 
 | Code | Meaning |
 |------|---------|
-| `0` | No violations found |
-| `1` | Fatal error (bad config, no analyzable files found, or all batches failed) |
+| `0` | No violations found, or no web files changed since `--base` |
+| `1` | Fatal error (bad config, unresolvable `--base`, no analyzable files found, or all batches failed) |
 | `2` | Violations found (useful for CI `if` conditions) |
 
 ## Key differences from the PR diff audit
+
+These apply to the default whole-file audit. With `--base`, the CLI uses the PR diff input, scope and prompt.
 
 | Aspect | PR diff audit | Local repo audit |
 |--------|--------------|-----------------|
@@ -158,6 +175,7 @@ Multiple formats can be requested together from the CLI (`--format md html` or `
 | [`index.ts`](./index.ts) | Entry point — CLI arg parsing, orchestration, stdout summary |
 | [`config.ts`](./config.ts) | Config from CLI args, env vars, and JSON config file (replaces `inputs.ts`) |
 | [`file-collector.ts`](./file-collector.ts) | Walks the repo FS, applies include/exclude filters, reads files |
+| [`diff-collector.ts`](./diff-collector.ts) | Collects files changed since `--base` as GitHub-style patches |
 | [`prompt.ts`](./prompt.ts) | Whole-file audit system prompt + user prompt builder |
 | [`orchestrator.ts`](./orchestrator.ts) | Pipeline: secret scan -> batch -> LLM |
 | [`fixer.ts`](./fixer.ts) | Generates and safely applies verified search-and-replace fixes locally |
@@ -216,8 +234,9 @@ npx tsx src/local/index.ts --help
 Whenever you make changes under `src/local/` (or shared modules it imports), typecheck and rebuild the CLI bundle (`dist/cli.js`):
 
 ```bash
-# 1. Typecheck
+# 1. Typecheck and test (npm test also rebuilds dist/cli.js)
 npm run typecheck
+npm test
 
 # 2. Bundle standalone CLI into dist/cli.js
 npm run build:cli

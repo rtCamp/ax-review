@@ -51,6 +51,9 @@ function includeExplicitlyTargetsExtension(includePaths: string[], ext: string):
     .some(expanded => extPattern.test(expanded));
 }
 
+/** Files larger than this are skipped to stay within LLM context limits. */
+export const MAX_FILE_BYTES = 2 * 1024 * 1024;
+
 /** Hard-skip directory names regardless of include patterns. */
 const ALWAYS_SKIP_DIRS = new Set([
   'node_modules',
@@ -140,8 +143,23 @@ function matchGlob(pattern: string, filePath: string): boolean {
  * @param relPath - Relative file path to test (forward-slash separated)
  * @returns True if the relative path matches any pattern
  */
-function matchesAny(patterns: string[], relPath: string): boolean {
+export function matchesAny(patterns: string[], relPath: string): boolean {
   return patterns.some(pat => matchGlob(pat, relPath));
+}
+
+/**
+ * Normalizes absolute or repo-relative paths into a set of repo-relative paths.
+ *
+ * @param files - Paths to ignore
+ * @param repoPath - Repository root
+ * @returns Forward-slash relative paths inside the repository
+ */
+export function toIgnoredSet(files: string[], repoPath: string): Set<string> {
+  return new Set(
+    files
+      .map(p => (path.isAbsolute(p) ? path.relative(repoPath, p) : p).replace(/\\/g, '/').replace(/^\.\//, ''))
+      .filter(p => p && !p.startsWith('..'))
+  );
 }
 
 /**
@@ -190,6 +208,8 @@ export interface CollectionResult {
   skippedByType: number;
   skippedByExclude: number;
   skippedOther: number;
+  /** Set when only changes since a base ref were collected (`--base`) */
+  diffBase?: { ref: string; mergeBase: string };
 }
 
 /**
@@ -202,11 +222,7 @@ export interface CollectionResult {
 export function collectFiles(opts: CollectFilesOptions): CollectionResult {
   const { repoPath, includePaths, excludePaths, maxFiles, verbose, ignoreFiles = [] } = opts;
 
-  const ignoredRelSet = new Set(
-    ignoreFiles
-      .map(p => (path.isAbsolute(p) ? path.relative(repoPath, p) : p).replace(/\\/g, '/').replace(/^\.\//, ''))
-      .filter(p => p && !p.startsWith('..'))
-  );
+  const ignoredRelSet = toIgnoredSet(ignoreFiles, repoPath);
 
   // Walk the directory tree
   const allPaths: string[] = [];
@@ -271,7 +287,7 @@ export function collectFiles(opts: CollectFilesOptions): CollectionResult {
       const stat = fs.statSync(abs);
       // NOTE: For now we are skipping >2MB files to avoid LLM context limit issues. 
       // Might need to check this again and update after the actual real world testing.
-      if (stat.size > 2 * 1024 * 1024) {
+      if (stat.size > MAX_FILE_BYTES) {
         if (verbose) console.log(`[collector] Skipping large file: ${rel}`);
         skippedOther++;
         continue;

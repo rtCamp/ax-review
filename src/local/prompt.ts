@@ -7,8 +7,9 @@
  * @module local/prompt
  */
 
+import * as path from 'path';
 import type { FilePatch } from '../types';
-import { detectPromptInjection, sanitizeFilename } from '../prompts/a11y-prompt';
+import { buildUserPrompt, detectPromptInjection, sanitizeFilename } from '../prompts/a11y-prompt';
 
 // Sysmtem prompt builder
 
@@ -182,6 +183,19 @@ function formatFullFile(file: FilePatch): string {
 [CONTENT]
 ${formatted.join('\n')}
 [END CONTENT]`;
+}
+
+/** The Action's prompt names a PR number; 0 stands for "no PR yet". */
+const NO_PR_NUMBER = 0;
+
+/**
+ * Build the user prompt for a local diff review (`--base`) with the Action's own builder.
+ *
+ * @param repoPath - Absolute path of the repo root (its folder name labels the repo)
+ * @param files    - Batch of files with Git patches in `patch`
+ */
+export function buildDiffUserPrompt(repoPath: string, files: FilePatch[]): string {
+  return buildUserPrompt('local', path.basename(repoPath), NO_PR_NUMBER, files);
 }
 
 /**

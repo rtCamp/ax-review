@@ -98,6 +98,8 @@ ax-review --provider litellm --api-key $LITELLM_API_KEY
 npx --yes git+https://github.com/rtCamp/ax-review.git --provider litellm --api-key $LITELLM_API_KEY
 ```
 
+Add `--base origin/main` to review only your branch's changes with the Action's prompt, before a PR exists.
+
 *(Pin a specific CLI release tag by appending `#cli-v1.1.0` to the Git URL.)*
 
 See [src/local/README.md](src/local/README.md) for all CLI options, config file setup, environment variables, and development/build instructions.

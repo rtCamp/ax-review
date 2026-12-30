@@ -19,6 +19,9 @@ export interface LocalAuditConfig {
   /** Absolute path to the repository root to audit */
   repoPath: string;
 
+  /** Review only changes since this Git ref, using the Action's prompt (default: whole files) */
+  baseRef?: string | undefined;
+
   /**
    * Glob patterns for files to INCLUDE.
    * If empty, all web files discovered under repoPath are considered.
@@ -85,6 +88,7 @@ export interface LocalAuditConfig {
 const ENV = {
   CONFIG_FILE: 'AX_CONFIG_FILE',
   REPO_PATH: 'AX_REPO_PATH',
+  BASE_REF: 'AX_BASE_REF',
   INCLUDE_PATHS: 'AX_INCLUDE_PATHS',
   EXCLUDE_PATHS: 'AX_EXCLUDE_PATHS',
   PROVIDER: 'AX_LLM_PROVIDER',
@@ -467,6 +471,16 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
     throw new Error(`Repository path does not exist or is not a directory: ${repoPath}`);
   }
 
+  // Base ref input (an empty value is an error, so an unset CI variable cannot trigger a whole-repo audit)
+  const baseRef = (
+    getSingleArg(args, 'base') ??
+    process.env[ENV.BASE_REF] ??
+    pickString(cfgData, 'base')
+  )?.trim();
+  if (baseRef === '') {
+    throw new Error('--base / AX_BASE_REF is empty. Pass a Git ref such as origin/main, or remove it to audit whole files.');
+  }
+
   // include/exclude paths inputs
   const cliInclude = getMultiArg(args, 'include');
   const envInclude = process.env[ENV.INCLUDE_PATHS];
@@ -650,6 +664,7 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
 
   return {
     repoPath,
+    ...(baseRef !== undefined ? { baseRef } : {}),
     includePaths,
     excludePaths,
     llmProvider,
@@ -939,6 +954,8 @@ Usage:
 Options:
   --config <file>          Path to JSON config file (auto-loads ax-review.json / .ax-review.json)
   --repo <path>            Root of the repository to audit (default: cwd)
+  --base <ref>             Review only changes since this Git ref (e.g. origin/main), including
+                           uncommitted and untracked files, with the same prompt as the GitHub Action
   --include <glob> ...     Glob patterns for files to include (repeatable)
   --exclude <glob> ...     Glob patterns / prefixes to exclude (repeatable)
   --provider <name>        LLM provider: gemini | ollama | openrouter | litellm (default: gemini)
@@ -958,7 +975,7 @@ Options:
   --verbose                Print detailed progress
 
 Environment variables:
-  AX_CONFIG_FILE, AX_REPO_PATH, AX_INCLUDE_PATHS, AX_EXCLUDE_PATHS,
+  AX_CONFIG_FILE, AX_REPO_PATH, AX_BASE_REF, AX_INCLUDE_PATHS, AX_EXCLUDE_PATHS,
   AX_LLM_PROVIDER, AX_API_KEY, AX_MODEL, AX_OLLAMA_URL, AX_BATCH_SIZE,
   AX_MAX_FILES, AX_WCAG_LEVELS, AX_REPORT_FORMAT, AX_OUTPUT_FILE,
   AX_APPLY_FIXES, AX_CREATE_PR, AX_PR_BASE, AX_PR_BRANCH,

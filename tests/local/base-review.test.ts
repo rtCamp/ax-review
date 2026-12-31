@@ -6,8 +6,8 @@ import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
-import { buildUserPrompt, getSystemPrompt } from '../prompts/a11y-prompt';
-import { getLocalSystemPrompt } from './prompt';
+import { buildUserPrompt, getSystemPrompt } from '../../src/prompts/a11y-prompt';
+import { getLocalSystemPrompt } from '../../src/local/prompt';
 
 const root = path.resolve(import.meta.dirname, '../..');
 const requests: Array<{ messages: Array<{ role: string; content: string }> }> = [];

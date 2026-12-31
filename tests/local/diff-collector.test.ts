@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
-import { collectChangedFiles, type CollectChangedFilesOptions } from './diff-collector';
+import { collectChangedFiles, type CollectChangedFilesOptions } from '../../src/local/diff-collector';
 
 let repo: string;
 

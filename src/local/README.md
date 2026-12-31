@@ -101,6 +101,7 @@ Precedence: **CLI flags > Environment variables > Config file > Defaults**.
 `--base <ref>` reviews what a PR into `<ref>` would contain, so findings can be fixed before the PR opens:
 
 - **Same review as the Action:** uses the Action's prompt, patch format and file filters. Pass the same `--model`, `--batch-size`, `--max-files`, `--wcag-levels` and `--exclude` values as your workflow. Findings can still vary between runs because the reviewer is an LLM.
+- **`--max-files` counts only files that pass the filters:** the Action applies its limit before filtering, so on a large branch the CLI can review files the Action leaves out.
 - **Includes unfinished work:** staged, unstaged and untracked files are reviewed. Gitignored files are not. Your Git index is not changed.
 - **Compares from the merge base:** commits added to `<ref>` after you branched are ignored. Run `git fetch` first so the ref is current.
 - **Nothing to review is a pass:** if no web files changed, it writes an empty report and exits `0`.

@@ -155,14 +155,82 @@ describe('collectChangedFiles', () => {
     assert.deepEqual(names(collect({ includePaths: ['src/'] })), ['src/a.php']);
   });
 
-  test('applies max-files before the web-file filter, like the Action', () => {
+  test('applies max-files after every filter, so skipped files do not use up the limit', () => {
     write('a.txt', 'plain text\n');
-    write('b.php', '<img>\n');
-    write('c.php', '<img>\n');
+    write('docs/a.php', '<img>\n');
+    write('src/b.php', '<img>\n');
+    write('src/c.php', '<img>\n');
 
-    const result = collect({ maxFiles: 2 });
-    assert.deepEqual(names(result), ['b.php']);
+    assert.deepEqual(names(collect({ maxFiles: 1, includePaths: ['src/'] })), ['src/b.php']);
+    const result = collect({ maxFiles: 1, excludePaths: ['docs/'] });
+    assert.deepEqual(names(result), ['src/b.php']);
+    assert.equal(result.skippedByExclude, 1);
+    assert.equal(result.skippedByType, 1);
     assert.equal(result.skippedOther, 1);
+  });
+
+  test('reads patches only for files that pass the filename and size filters', () => {
+    write('src/a.php', '<img>\n');
+    write('vendor/lib.php', '<img>\n');
+    write('package-lock.json', '{}\n');
+    write('dump.sql', '<img>\n'.repeat(400_000));
+    const trace = path.join(repo, '.git', 'trace.log');
+    process.env['GIT_TRACE'] = trace;
+    try {
+      const result = collect({ excludePaths: ['vendor/'] });
+      assert.deepEqual(names(result), ['src/a.php']);
+      assert.equal(result.skippedOther, 1);
+    } finally {
+      delete process.env['GIT_TRACE'];
+    }
+
+    const patchRuns = fs.readFileSync(trace, 'utf-8').split('\n').filter(line => line.includes('--patch'));
+    assert.ok(patchRuns.length > 0);
+    for (const run of patchRuns) {
+      assert.match(run, /src\/a\.php/);
+      assert.doesNotMatch(run, /vendor|package-lock|dump\.sql/);
+    }
+  });
+
+  test('keeps the patch of a renamed and edited file relative to its old name', () => {
+    const body = Array.from({ length: 20 }, (_, i) => `<p>${i}</p>`);
+    write('old.php', `${body.join('\n')}\n`);
+    commit('old');
+    git('switch', '-q', 'main');
+    git('merge', '-q', 'feature');
+    git('switch', '-q', 'feature');
+    git('mv', 'old.php', 'new.php');
+    body[19] = '<p>changed</p>';
+    write('new.php', `${body.join('\n')}\n`);
+
+    const [file] = collect().files;
+    assert.equal(file!.filename, 'new.php');
+    assert.equal(file!.status, 'renamed');
+    assert.equal(file!.additions, 1);
+  });
+
+  test('handles more files than one Git command reads, and names with glob characters', () => {
+    const files = Array.from({ length: 120 }, (_, i) => `many/${String(i).padStart(3, '0')}[a]*.php`);
+    files.forEach((file, i) => write(file, `<b>${i}</b>\n`));
+    write('many/000a.php', '<img>\n');
+
+    const result = collect({ excludePaths: ['many/000a.php'] });
+    assert.deepEqual(names(result), files);
+    result.files.forEach((file, i) => assert.equal(file.patch, `@@ -0,0 +1 @@\n+<b>${i}</b>`));
+  });
+
+  test('handles a file replaced by a folder with the same name', () => {
+    write('page', `${'<p>same text</p>\n'.repeat(10)}`);
+    commit('page');
+    git('switch', '-q', 'main');
+    git('merge', '-q', 'feature');
+    git('switch', '-q', 'feature');
+    git('mv', 'page', 'moved.html');
+    write('moved.html', `${'<p>same text</p>\n'.repeat(10)}<img>\n`);
+    write('page/one.php', '<i>1</i>\n');
+
+    assert.deepEqual(names(collect({ excludePaths: ['page/'] })), ['moved.html']);
+    assert.deepEqual(names(collect()), ['moved.html', 'page/one.php']);
   });
 
   test('limits the review to --repo when it is a subdirectory', () => {

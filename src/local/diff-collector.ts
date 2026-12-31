@@ -47,12 +47,22 @@ const DIFF_ARGS = [
 
 const GITHUB_ATTRIBUTES = '*.php diff=php\n';
 
+/** Files per `git diff --patch` call, so the command line stays short on every platform. */
+const PATCH_CHUNK_SIZE = 50;
+
 const STATUS_NAMES: Record<string, FileStatus> = { A: 'added', M: 'modified', R: 'renamed' };
+
+interface ChangedFile {
+  filename: string;
+  status: FileStatus;
+  /** Name before a rename */
+  oldName?: string;
+}
 
 type RunGit = (args: string[], indexFile?: string) => string;
 
-/** Runs `git diff` against the merge base with extra output flags. */
-type RunDiff = (...flags: string[]) => string;
+/** Runs `git diff` against the merge base with extra output flags, for all files or only `paths`. */
+type RunDiff = (flags: string[], paths?: string[]) => string;
 
 function createGitRunner(cwd: string): RunGit {
   return (args, indexFile) =>
@@ -114,22 +124,29 @@ function withDiff<T>(git: RunGit, repoPath: string, mergeBase: string, callback:
       '-c', 'core.quotePath=false',
       '-c', 'diff.suppressBlankEmpty=false',
     ];
-    return callback((...flags) => git([...config, ...DIFF_ARGS, ...flags, mergeBase], indexFile));
+    return callback((flags, paths = []) =>
+      git(['--literal-pathspecs', ...config, ...DIFF_ARGS, ...flags, mergeBase, '--', ...paths], indexFile)
+    );
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 }
 
 /** Parse `git diff --name-status -z` output. Renames carry the old path, then the new one. */
-function parseNameStatus(output: string): Array<{ filename: string; status: FileStatus }> {
+function parseNameStatus(output: string): ChangedFile[] {
   const tokens = output.split('\0');
-  const entries: Array<{ filename: string; status: FileStatus }> = [];
+  const entries: ChangedFile[] = [];
   for (let i = 0; i + 1 < tokens.length;) {
     const code = tokens[i++]!.charAt(0);
-    if (code === 'R') i++;
-    entries.push({ filename: tokens[i++]!, status: STATUS_NAMES[code] ?? 'modified' });
+    const oldName = code === 'R' ? tokens[i++]! : undefined;
+    const filename = tokens[i++]!;
+    entries.push({ filename, status: STATUS_NAMES[code] ?? 'modified', ...(oldName !== undefined ? { oldName } : {}) });
   }
   return entries;
+}
+
+function listChangedFiles(diff: RunDiff, paths?: string[]): ChangedFile[] {
+  return parseNameStatus(diff(['--name-status', '-z'], paths));
 }
 
 /** Drop the file header: GitHub patches start at the first hunk and have no trailing newline. */
@@ -138,25 +155,30 @@ function extractHunks(section: string): string {
   return start === -1 ? '' : section.slice(start + 1).replace(/\n$/, '');
 }
 
-function readChangedFiles(diff: RunDiff): FilePatch[] {
-  const entries = parseNameStatus(diff('--name-status', '-z'));
+function readPatchChunk(diff: RunDiff, files: ChangedFile[]): FilePatch[] {
+  // Git needs both names of a renamed file to show it as a rename.
+  const paths = files.flatMap(file => (file.oldName !== undefined ? [file.oldName, file.filename] : [file.filename]));
+  // A path that used to be a file can be a folder now, so Git may return more files than asked for.
+  const entries = listChangedFiles(diff, paths);
   // Every content line has a prefix character, so "diff --git" at line start is always a file header.
-  const sections = diff('--patch')
+  const sections = diff(['--patch'], paths)
     .split(/^(?=diff --git )/m)
     .filter(section => section.startsWith('diff --git '));
 
-  if (sections.length !== entries.length) {
+  const patches = new Map(entries.map((entry, i) => [entry.filename, extractHunks(sections[i] ?? '')]));
+  if (sections.length !== entries.length || files.some(file => !patches.has(file.filename))) {
     throw new Error(
       `Could not read the diff: Git listed ${entries.length} changed file(s) but returned ${sections.length} patch(es). ` +
       'Make sure no merge is in progress and files are not being edited, then run again.'
     );
   }
 
-  return entries.map((entry, i) => {
-    const patch = extractHunks(sections[i]!);
+  return files.map(({ filename, status }) => {
+    const patch = patches.get(filename)!;
     const lines = patch.split('\n');
     return {
-      ...entry,
+      filename,
+      status,
       patch,
       additions: lines.filter(line => line.startsWith('+')).length,
       deletions: lines.filter(line => line.startsWith('-')).length,
@@ -164,12 +186,27 @@ function readChangedFiles(diff: RunDiff): FilePatch[] {
   });
 }
 
+function readPatches(diff: RunDiff, files: ChangedFile[]): FilePatch[] {
+  const patches: FilePatch[] = [];
+  for (let i = 0; i < files.length; i += PATCH_CHUNK_SIZE) {
+    patches.push(...readPatchChunk(diff, files.slice(i, i + PATCH_CHUNK_SIZE)));
+  }
+  return patches;
+}
+
+/** The patch of an added file holds the whole file, so its size is known before reading the patch. */
+function isOversizedAddition(file: ChangedFile, repoPath: string): boolean {
+  if (file.status !== 'added') return false;
+  const stat = fs.lstatSync(path.join(repoPath, file.filename), { throwIfNoEntry: false });
+  return stat !== undefined && stat.size > MAX_FILE_BYTES;
+}
+
 /**
  * Collect the files changed since the current branch left `baseRef`, including
  * uncommitted and untracked work.
  *
- * Filters run in the Action's order: drop files without a patch, apply
- * `maxFiles`, then skip patterns, exclusions and the web-file check.
+ * Files are filtered by name and size first, so patches are read only for files
+ * that can be reviewed. `maxFiles` applies last and counts only those files.
  *
  * @param opts - Collection options
  * @returns Changed files and skip statistics
@@ -181,38 +218,40 @@ export function collectChangedFiles(opts: CollectChangedFilesOptions): Collectio
 
   const mergeBase = resolveMergeBase(git, repoPath, baseRef);
   const ignored = toIgnoredSet(ignoreFiles, repoPath);
-  const changed = withDiff(git, repoPath, mergeBase, readChangedFiles)
-    .filter(file => !ignored.has(file.filename));
 
-  // Binary files, pure renames and oversized patches have nothing to review.
-  const reviewable = changed.filter(file => file.patch !== '' && file.patch.length <= MAX_FILE_BYTES);
-  const limited = maxFiles > 0 ? reviewable.slice(0, maxFiles) : reviewable;
-  if (limited.length < reviewable.length) {
-    console.warn(
-      `[collector] ${reviewable.length} files changed but --max-files=${maxFiles}. ` +
-      `Analyzing first ${maxFiles}. Increase --max-files to analyze more.`
-    );
-  }
+  return withDiff(git, repoPath, mergeBase, diff => {
+    const changed = listChangedFiles(diff).filter(file => !ignored.has(file.filename));
+    const afterInclude = includePaths.length > 0
+      ? changed.filter(file => matchesAny(includePaths, file.filename))
+      : changed;
+    const afterExclude = afterInclude.filter(file => !matchesAny(excludePaths, file.filename));
+    const afterSkip = afterExclude.filter(file => !matchesSkipPattern(file.filename));
 
-  const afterInclude = includePaths.length > 0
-    ? limited.filter(file => matchesAny(includePaths, file.filename))
-    : limited;
-  const afterExclude = afterInclude.filter(file => !matchesAny(excludePaths, file.filename));
-  const afterSkip = afterExclude.filter(file => !matchesSkipPattern(file.filename));
-  const files = filterFilesForAnalysis(afterSkip);
+    // Binary files, pure renames and oversized patches have nothing to review.
+    const reviewable = readPatches(diff, afterSkip.filter(file => !isOversizedAddition(file, repoPath)))
+      .filter(file => file.patch !== '' && file.patch.length <= MAX_FILE_BYTES);
+    const webFiles = filterFilesForAnalysis(reviewable);
 
-  if (verbose) {
-    console.log(`[collector] ${files.length} of ${changed.length} changed files to review since ${mergeBase.slice(0, 7)}`);
-  }
+    const files = maxFiles > 0 ? webFiles.slice(0, maxFiles) : webFiles;
+    if (files.length < webFiles.length) {
+      console.warn(
+        `[collector] Found ${webFiles.length} files but --max-files=${maxFiles}. ` +
+        `Analyzing first ${maxFiles}. Increase --max-files to analyze more.`
+      );
+    }
+    if (verbose) {
+      console.log(`[collector] ${files.length} of ${changed.length} changed files to review since ${mergeBase.slice(0, 7)}`);
+    }
 
-  return {
-    files,
-    totalDiscovered: changed.length,
-    skippedByInclude: limited.length - afterInclude.length,
-    skippedByExclude: afterInclude.length - afterExclude.length,
-    skippedByPattern: afterExclude.length - afterSkip.length,
-    skippedByType: afterSkip.length - files.length,
-    skippedOther: changed.length - limited.length,
-    diffBase: { ref: baseRef, mergeBase },
-  };
+    return {
+      files,
+      totalDiscovered: changed.length,
+      skippedByInclude: changed.length - afterInclude.length,
+      skippedByExclude: afterInclude.length - afterExclude.length,
+      skippedByPattern: afterExclude.length - afterSkip.length,
+      skippedByType: reviewable.length - webFiles.length,
+      skippedOther: afterSkip.length - reviewable.length + webFiles.length - files.length,
+      diffBase: { ref: baseRef, mergeBase },
+    };
+  });
 }

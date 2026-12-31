@@ -472,11 +472,12 @@ export function parseLocalConfig(argv = process.argv.slice(2)): LocalAuditConfig
   }
 
   // Base ref input (an empty value is an error, so an unset CI variable cannot trigger a whole-repo audit)
-  const baseRef = (
-    getSingleArg(args, 'base') ??
-    process.env[ENV.BASE_REF] ??
-    pickString(cfgData, 'base')
-  )?.trim();
+  const cliOrEnvBase = getSingleArg(args, 'base') ?? process.env[ENV.BASE_REF];
+  const fileBase = cfgData?.['base'];
+  if (cliOrEnvBase === undefined && fileBase !== undefined && (typeof fileBase !== 'string' || fileBase.trim() === '')) {
+    throw new Error('"base" in the config file must be a Git ref such as "origin/main". Remove it to audit whole files.');
+  }
+  const baseRef = (cliOrEnvBase ?? (fileBase as string | undefined))?.trim();
   if (baseRef === '') {
     throw new Error('--base / AX_BASE_REF is empty. Pass a Git ref such as origin/main, or remove it to audit whole files.');
   }

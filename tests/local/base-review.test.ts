@@ -111,3 +111,18 @@ test('exits 1 without calling the LLM for a bad or empty base', async () => {
   assert.match(empty.output, /AX_BASE_REF is empty/);
   assert.equal(requests.length, count);
 });
+
+test('exits 1 without calling the LLM when "base" in the config file is not a usable ref', async () => {
+  const count = requests.length;
+  const config = path.join(dir, 'config.json');
+  for (const base of ['', '  ', null, 5]) {
+    fs.writeFileSync(config, JSON.stringify({ base }));
+    const { code, output } = await run(['--config', config]);
+    assert.equal(code, 1, `base: ${JSON.stringify(base)}\n${output}`);
+    assert.match(output, /"base" in the config file must be a Git ref/);
+  }
+  assert.equal(requests.length, count);
+
+  // A flag still wins over the config file, whatever the file holds.
+  assert.equal((await run(['--config', config, '--base', 'main'])).code, 2);
+});

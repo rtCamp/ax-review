@@ -84,6 +84,19 @@ describe('collectChangedFiles', () => {
     assert.equal(git('status', '--porcelain'), before);
   });
 
+  test('finds an unstaged edit of the same length made in the second the index was written', () => {
+    const sameSecond = new Date('2026-01-01T00:00:00Z');
+    const card = path.join(repo, 'card.php');
+    git('config', 'core.trustctime', 'false'); // a test cannot set ctime
+    fs.utimesSync(card, sameSecond, sameSecond);
+    git('add', 'card.php');
+    fs.utimesSync(path.join(repo, '.git', 'index'), sameSecond, sameSecond);
+    write('card.php', '<div>\n  <p>two</p>\n</div>\n');
+    fs.utimesSync(card, sameSecond, sameSecond);
+
+    assert.deepEqual(names(collect()), ['card.php']);
+  });
+
   test('ignores commits that landed on the base after branching', () => {
     write('card.php', '<div>\n  <p>mine</p>\n</div>\n');
     commit('mine');

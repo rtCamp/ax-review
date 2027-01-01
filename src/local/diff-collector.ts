@@ -114,7 +114,13 @@ function withDiff<T>(git: RunGit, repoPath: string, mergeBase: string, callback:
   try {
     const realIndex = path.resolve(repoPath, git(['rev-parse', '--git-path', 'index']).trim());
     const indexFile = path.join(tempDir, 'index');
-    if (fs.existsSync(realIndex)) fs.copyFileSync(realIndex, indexFile);
+    if (fs.existsSync(realIndex)) {
+      fs.copyFileSync(realIndex, indexFile);
+      // Git rechecks the content of files changed in the second the index was written, so the copy
+      // keeps that time. Rounding down can only make Git check more files.
+      const writtenAt = Math.floor(fs.statSync(realIndex).mtimeMs / 1000);
+      fs.utimesSync(indexFile, writtenAt, writtenAt);
+    }
     git(['add', '--intent-to-add', '--', '.'], indexFile);
 
     const attributesFile = path.join(tempDir, 'attributes');

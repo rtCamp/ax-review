@@ -12,6 +12,7 @@
     "dev": "npx tsx src/index.ts",
     "audit": "npx tsx src/local/index.ts",
     "audit:help": "npx tsx src/local/index.ts --help",
+    "test": "npm run build:cli && npx tsx --test tests/local/*.test.ts",
     "typecheck": "npx tsc --noEmit"
   },
   "keywords": [

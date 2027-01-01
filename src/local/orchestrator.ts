@@ -8,7 +8,8 @@ import type { A11yIssue } from '../types';
 import type { LLMClient } from '../llm/types';
 import { redactSecrets } from '../security/gitleaks';
 import { createBatches } from '../utils/batching';
-import { getLocalSystemPrompt, buildLocalUserPrompt } from './prompt';
+import { buildDiffUserPrompt, buildLocalUserPrompt, getLocalSystemPrompt } from './prompt';
+import { getSystemPrompt } from '../prompts/a11y-prompt';
 import type { LocalAuditConfig } from './config';
 import type { CollectionResult } from './file-collector';
 
@@ -106,7 +107,8 @@ export async function runLocalAudit(
   log(verbose, `Created ${batches.length} batch(es) of up to ${batchSize} files each.`);
 
   // Step 3: LLM processing
-  const systemPrompt = getLocalSystemPrompt();
+  const isDiffReview = collection.diffBase !== undefined;
+  const systemPrompt = isDiffReview ? getSystemPrompt() : getLocalSystemPrompt();
   const allIssues: A11yIssue[] = [];
   const failedBatches: LocalFailedBatch[] = [];
 
@@ -116,7 +118,9 @@ export async function runLocalAudit(
 
     log(verbose, `Processing batch ${i + 1}/${batches.length} (${batch.length} files)...`);
 
-    const userPrompt = buildLocalUserPrompt(repoPath, batch);
+    const userPrompt = isDiffReview
+      ? buildDiffUserPrompt(repoPath, batch)
+      : buildLocalUserPrompt(repoPath, batch);
 
     try {
       const result = await llm.analyze(systemPrompt, userPrompt);

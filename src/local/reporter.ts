@@ -104,6 +104,7 @@ function buildJsonReport(opts: PreparedReportData): string {
     finishedAt: finishedAt.toISOString(),
     durationMs: finishedAt.getTime() - startedAt.getTime(),
     repository: config.repoPath,
+    base: collection.diffBase ?? null,
     provider: config.llmProvider,
     model: config.model ?? null,
     wcagLevels: config.wcagLevels,
@@ -252,6 +253,10 @@ function buildHtmlReport(opts: PreparedReportData): string {
     ? `\n          <tr><td>Skipped (size / unreadable / max-files)</td><td>${collection.skippedOther}</td></tr>`
     : '';
 
+  const diffBaseRow = collection.diffBase
+    ? `<tr><td>Changes Since</td><td><code>${escapeHtml(collection.diffBase.ref)}</code> (merge base <code>${collection.diffBase.mergeBase.slice(0, 7)}</code>)</td></tr>\n          `
+    : '';
+
   const modelLabel = config.model ? ` (${escapeHtml(config.model)})` : '';
   const startedUtc = startedAt.toISOString().replace('T', ' ').slice(0, 19);
   const finishedUtc = finishedAt.toISOString().replace('T', ' ').slice(0, 19);
@@ -398,7 +403,7 @@ function buildHtmlReport(opts: PreparedReportData): string {
         <tbody>
           <tr><td>Repository</td><td><code>${escapeHtml(config.repoPath)}</code></td></tr>
           <tr><td>LLM Provider</td><td>${escapeHtml(config.llmProvider)}${modelLabel}</td></tr>
-          <tr><td>WCAG Levels</td><td>${escapeHtml(config.wcagLevels.join(', '))}</td></tr>
+          ${diffBaseRow}<tr><td>WCAG Levels</td><td>${escapeHtml(config.wcagLevels.join(', '))}</td></tr>
           <tr><td>Files Discovered</td><td>${collection.totalDiscovered}</td></tr>
           <tr><td>Files Analyzed</td><td>${collection.files.length}</td></tr>${skippedIncludeRow}
           <tr><td>Skipped (pattern / non-web / excluded)</td><td>${collection.skippedByPattern} / ${collection.skippedByType} / ${collection.skippedByExclude}</td></tr>${skippedOtherRow}
@@ -467,6 +472,9 @@ function buildMarkdownReport(opts: PreparedReportData): string {
   lines.push('|----------|-------|');
   lines.push(`| Repository | \`${config.repoPath}\` |`);
   lines.push(`| LLM Provider | ${config.llmProvider}${config.model ? ` (${config.model})` : ''} |`);
+  if (collection.diffBase) {
+    lines.push(`| Changes Since | \`${collection.diffBase.ref}\` (merge base \`${collection.diffBase.mergeBase.slice(0, 7)}\`) |`);
+  }
   lines.push(`| WCAG Levels | ${config.wcagLevels.join(', ')} |`);
   lines.push(`| Files Discovered | ${collection.totalDiscovered} |`);
   lines.push(`| Files Analyzed | ${collection.files.length} |`);
